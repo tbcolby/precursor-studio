@@ -4,6 +4,7 @@
 //! This crate registers with GAM, routes messages, feeds the codec and stores songs.
 
 mod app;
+mod player;
 mod sound;
 
 use num_traits::{FromPrimitive, ToPrimitive};
@@ -50,7 +51,9 @@ fn main() -> ! {
     store::watch_bases(xous::connect(sid).unwrap(), AppOp::BasisChanged.to_usize().unwrap());
 
     let mut app = app::App::new(reg.screen, store);
-    app.attach(pump::Pump::spawn(xous::connect(sid).unwrap(), AppOp::Tick.to_usize().unwrap(), TICK_MS));
+    let pump = pump::Pump::spawn(xous::connect(sid).unwrap(), AppOp::Tick.to_usize().unwrap(), TICK_MS);
+    let sound = sound::start(app.player());
+    app.attach(pump, sound);
     let mut foreground = true;
 
     loop {

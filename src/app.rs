@@ -9,7 +9,7 @@ use studio_core::engine::Engine;
 use studio_core::picture::Picture;
 use studio_core::studio::Action;
 
-use crate::sound::{Player, Sound};
+use crate::player::{Player, Sound};
 
 /// PDDB dictionary: `song.00` and on, and `open`.
 pub const DICT: &str = "studio.songs";
@@ -74,10 +74,10 @@ impl App {
 
     pub fn screen(&self) -> &Screen { &self.screen }
 
-    pub fn attach(&mut self, pump: Pump) {
-        self.pump = Some(pump);
-        self.sound = Some(Sound::start(self.player.clone()));
-    }
+    /// What a loudspeaker takes its samples from.
+    pub fn player(&self) -> Player { self.player.clone() }
+
+    pub fn attach(&mut self, pump: Pump, sound: Sound) { (self.pump, self.sound) = (Some(pump), Some(sound)); }
 
     /// The next samples, 8000 a second in one channel. Whoever has a loudspeaker
     /// calls this and the music follows; if nobody does, `tick` calls it and
@@ -114,17 +114,21 @@ impl App {
     /// Every [`TICK_MS`] while [`playing`](Self::playing). True if there is something new to draw.
     pub fn tick(&mut self) -> bool {
         let fed = self.player.fed();
-        self.unfed = if fed == self.fed { self.unfed + 1 } else { 0 };
+        let quiet = self.player.engine().quiet();
+        // Only count while there is something to take.
+        self.unfed = if fed == self.fed && !quiet { self.unfed + 1 } else { 0 };
         self.fed = fed;
-        if self.unfed >= PATIENCE || self.player.silent() {
+        if self.unfed >= PATIENCE || (self.player.silent() && !quiet) {
             let mut thrown_away = [0; TICK_SAMPLES];
             self.render(&mut thrown_away);
             self.fed = self.player.fed();
         }
         let late = self.player.late();
-        let new = self.desk.tick(&mut self.player.engine(), late);
+        let moved = self.desk.tick(&mut self.player.engine(), late);
+        // The engine is free again: the sound goes on while the flash is written.
+        let said = self.desk.save_if_due();
         self.follow();
-        new
+        moved || said
     }
 
     /// The app is left: let the sound ring out, and save.

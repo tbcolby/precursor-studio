@@ -15,6 +15,10 @@ use crate::voice::{kind, ratio, Kind};
 use Face::{Big, Bold, Huge, Small};
 use Ink::{Dark, Flip, Grey, Light, Mist};
 
+/// The canvas these screens were laid out for: four columns of 80 between two
+/// margins of 8. For tests and pictures only; the app asks the device.
+pub const DESIGNED_FOR: (i32, i32) = (8 + 4 * 80 + 8, 503);
+
 const HEAD: i32 = 28;
 const FOOT: i32 = 26;
 

@@ -2,7 +2,7 @@
 use precursor_appkit_core::keys::Key;
 use studio_core::engine::Engine;
 use studio_core::picture::Picture;
-use studio_core::screens;
+use studio_core::screens::{self, DESIGNED_FOR as SIZE};
 use studio_core::studio::Studio;
 
 /// Keys as letters; `<` `>` `^` `v`-less arrows, `\n` Enter, `\x08` Backspace, `\x01`..`\x04` F1 to F4.
@@ -32,7 +32,7 @@ fn main() {
     ] {
         let mut s = Studio::new();
         let mut e = Engine::new(&s.song);
-        let mut p = Picture::new(336, 503);
+        let mut p = Picture::new(SIZE.0, SIZE.1);
         for c in keys.chars() {
             let key = match c {
                 '~' => {
@@ -54,9 +54,9 @@ fn main() {
             s.watch(&mut e, 0);
         }
         screens::draw(&s, &mut p);
-        let mut out = String::from("P1\n336 503\n");
-        for y in 0..503 {
-            out.extend((0..336).map(|x| if p.get(x, y) { '1' } else { '0' }));
+        let mut out = format!("P1\n{} {}\n", SIZE.0, SIZE.1);
+        for y in 0..SIZE.1 {
+            out.extend((0..SIZE.0).map(|x| if p.get(x, y) { '1' } else { '0' }));
             out.push('\n');
         }
         std::fs::write(format!("{to}/{name}.pbm"), out).unwrap();

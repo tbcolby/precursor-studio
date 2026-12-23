@@ -6,92 +6,32 @@
 //! no codec (hosted mode, a web page) nothing is fed, and the app moves the
 //! music along by itself without a sound.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, MutexGuard};
-
 use codec::{Codec, FrameRing, VolumeOps, FIFO_DEPTH};
 use num_traits::{FromPrimitive, ToPrimitive};
-use studio_core::engine::Engine;
-use xous::Message;
+
+use crate::player::{Op, Player, Sound};
 
 /// Blocks kept ready: 190 ms. The codec asks again when one of them is gone.
 const READY: usize = 6;
 /// Of the codec's 16 places one always stays empty.
 const PLACES: usize = 15;
 
-#[derive(num_derive::FromPrimitive, num_derive::ToPrimitive)]
-enum Op {
-    /// The codec has room.
-    Room = 0,
-    /// The engine has something to play.
-    Wake,
-    /// The app is left: switch the codec off when it is quiet.
-    Rest,
-}
-
-/// The engine, shared by the screen and the thread that feeds the codec.
-#[derive(Clone)]
-pub struct Player {
-    engine: Arc<Mutex<Engine>>,
-    /// Goes up whenever somebody takes samples.
-    fed: Arc<AtomicU32>,
-    /// Samples worked out but not heard yet.
-    late: Arc<AtomicUsize>,
-    /// There is no loudspeaker to feed.
-    silent: Arc<AtomicBool>,
-}
-
-impl Player {
-    pub fn new(engine: Engine) -> Self {
-        Self { engine: Arc::new(Mutex::new(engine)), fed: Arc::default(), late: Arc::default(), silent: Arc::default() }
-    }
-
-    /// The engine is only numbers: it is fine even if somebody panicked holding it.
-    pub fn engine(&self) -> MutexGuard<'_, Engine> { self.engine.lock().unwrap_or_else(|e| e.into_inner()) }
-
-    pub fn render(&self, out: &mut [i16]) {
-        self.engine().render(out);
-        self.fed.fetch_add(1, SeqCst);
-    }
-
-    pub fn fed(&self) -> u32 { self.fed.load(SeqCst) }
-
-    pub fn late(&self) -> usize { self.late.load(SeqCst) }
-
-    pub fn silent(&self) -> bool { self.silent.load(SeqCst) }
-}
-
-/// Tells the sound thread what to do.
-pub struct Sound {
-    cid: xous::CID,
-}
-
-impl Sound {
-    pub fn start(player: Player) -> Self {
-        let sid = xous::create_server().expect("sound: no server");
-        let cid = xous::connect(sid).expect("sound: no connection");
-        // A ring of frames is 16 KB and is copied by value on its way.
-        std::thread::Builder::new().stack_size(128 * 1024).spawn(move || feed(sid, cid, &player)).expect("sound: no thread");
-        Self { cid }
-    }
-
-    pub fn wake(&self) { self.send(Op::Wake); }
-
-    pub fn rest(&self) { self.send(Op::Rest); }
-
-    fn send(&self, op: Op) {
-        // If the thread is behind, it has been told already.
-        xous::try_send_message(self.cid, Message::new_scalar(op.to_usize().unwrap(), 0, 0, 0, 0)).ok();
-    }
+/// Start the thread. It ends with the app.
+pub fn start(player: Player) -> Sound {
+    let sid = xous::create_server().expect("sound: no server");
+    let cid = xous::connect(sid).expect("sound: no connection");
+    // A ring of frames is 16 KB and is copied by value on its way.
+    std::thread::Builder::new().stack_size(128 * 1024).spawn(move || feed(sid, cid, &player)).expect("sound: no thread");
+    Sound::new(cid)
 }
 
 fn feed(sid: xous::SID, cid: xous::CID, player: &Player) {
     let (Ok(xns), Ok(tt)) = (xous_names::XousNames::new(), ticktimer_server::Ticktimer::new()) else {
-        player.silent.store(true, SeqCst);
+        player.give_up();
         return;
     };
     let Ok(mut codec) = Codec::new(&xns) else {
-        player.silent.store(true, SeqCst);
+        player.give_up();
         return;
     };
     let mut ring = FrameRing::new();
@@ -115,7 +55,7 @@ fn feed(sid: xous::SID, cid: xous::CID, player: &Player) {
                 running = codec.is_running().unwrap_or(false);
                 if !running {
                     log::info!("no sound here: the codec doesn't run");
-                    player.silent.store(true, SeqCst);
+                    player.give_up();
                     continue;
                 }
                 fill(&mut codec, &mut ring, player);
@@ -124,7 +64,7 @@ fn feed(sid: xous::SID, cid: xous::CID, player: &Player) {
                 if player.engine().quiet() {
                     codec.abort().ok();
                     running = false;
-                    player.late.store(0, SeqCst);
+                    player.set_late(0);
                     if rest {
                         codec.power_off().ok();
                         set_up = false;
@@ -164,5 +104,5 @@ fn fill(codec: &mut Codec, ring: &mut FrameRing, player: &Player) {
     codec.swap_frames(ring).ok();
     // What comes back is the microphone. Nobody wants that.
     ring.clear();
-    player.late.store((READY + 1) * FIFO_DEPTH, SeqCst);
+    player.set_late((READY + 1) * FIFO_DEPTH);
 }

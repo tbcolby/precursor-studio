@@ -11,7 +11,7 @@ use precursor_appkit_core::keys::Key;
 use studio_core::desk::{Desk, Refused, Shelf, MOST};
 use studio_core::engine::Engine;
 use studio_core::picture::{Face, Picture};
-use studio_core::screens;
+use studio_core::screens::{self, DESIGNED_FOR};
 use studio_core::song::*;
 use studio_core::songs::SONGS;
 use studio_core::studio::*;
@@ -72,6 +72,8 @@ impl Shelf for Drawer {
     }
 }
 
+fn canvas() -> Picture { Picture::new(DESIGNED_FOR.0, DESIGNED_FOR.1) }
+
 struct Bench {
     desk: Desk<Drawer>,
     engine: Engine,
@@ -115,6 +117,7 @@ impl Bench {
         for _ in 0..ticks {
             self.engine.render(&mut [0; 496]);
             self.desk.tick(&mut self.engine, 0);
+            self.desk.save_if_due();
         }
     }
 }
@@ -144,7 +147,7 @@ fn random_key(d: &mut Dice) -> Key {
 #[test]
 fn random_keys() {
     let mut seen = std::collections::BTreeSet::new();
-    let mut picture = Picture::new(336, 503);
+    let mut picture = canvas();
     for round in 0..40 {
         let mut d = Dice(round + 100);
         let shelf = Drawer::default();
@@ -410,7 +413,7 @@ fn a_held_step_keeps_its_own_knobs() {
 /// tenth of the dots turn over; eight ticks and a half are half a second.
 #[test]
 fn nothing_flashes() {
-    let mut p = Picture::new(336, 503);
+    let mut p = canvas();
     let mut worst = (0, String::new());
     let mut pages = BTreeMap::new();
     for (n, song) in SONGS.iter().enumerate() {
@@ -438,7 +441,7 @@ fn nothing_flashes() {
                     all += k;
                     d.push(k as i32 * 100 / (42 * 42));
                 }
-                dark[96].push(all as i32 * 100 / (336 * 503));
+                dark[96].push(all as i32 * 100 / (DESIGNED_FOR.0 * DESIGNED_FOR.1));
             }
             for (t, d) in dark.iter().enumerate() {
                 // Turning points at least a tenth apart, in any second.
@@ -482,7 +485,7 @@ fn it_is_small_and_quick() {
     MINE.with(|m| m.set(true));
     WATCH.store(true, SeqCst);
     let mut b = Bench::new(&Drawer::default());
-    let (mut p, mut shown) = (Picture::new(336, 503), Picture::new(336, 503));
+    let (mut p, mut shown) = (canvas(), canvas());
     let mut d = Dice(5);
     for _ in 0..3000 {
         b.key(random_key(&mut d));

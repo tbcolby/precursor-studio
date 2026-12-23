@@ -110,6 +110,7 @@ core/src/picture.rs   drawing, and what changed since the last picture
 core/src/font.rs      letters, made by tools/font
 src/main.rs           GAM registration and message loop
 src/app.rs            glue: keys, storage, screen
+src/player.rs         the engine, shared with the sound thread
 src/sound.rs          the thread that feeds the audio chip
 tools/cycles          counts cycles on a simulated RISC-V
 capture.py            Renode capture sequence (not yet run)

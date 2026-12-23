@@ -235,12 +235,18 @@ impl<S: Shelf> Desk<S> {
         let moving = self.studio.sounding || self.studio.struck.is_some();
         self.studio.conduct(e);
         self.studio.watch(e, late);
+        moving
+    }
+
+    /// Save if it is time to. Apart from [`tick`](Self::tick), so that nobody holds
+    /// the engine while the memory is slow. True if there is something new to show.
+    pub fn save_if_due(&mut self) -> bool {
         let long = if self.studio.sounding { LONG_PAUSE } else { PAUSE };
         if self.studio.changed() && self.idle >= long && self.again == 0 {
             self.save();
             return true;
         }
-        moving
+        false
     }
 
     /// Whether ticks are needed: something sounds or moves, or waits to be saved.
