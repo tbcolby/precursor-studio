@@ -3,14 +3,16 @@
 
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use precursor_appkit_core::keys::Key;
 
 use crate::engine::Engine;
-use crate::song::{Name, Song, Trouble};
+use crate::song::{Name, Song, Trouble, TAPES};
 use crate::songs::SONGS;
 use crate::studio::{Action, Home, Studio, Wish};
+use crate::tape::Tape;
 
 /// Milliseconds between two ticks.
 pub const TICK_MS: usize = 62;
@@ -24,6 +26,9 @@ const LONG_PAUSE: u32 = 960;
 const OPEN: &str = "open";
 /// One byte, 0 to 100.
 const VOLUME: &str = "volume";
+
+/// Where a recording of the song `song.NN` is kept.
+fn reel_key(song: &str, mark: u32) -> String { format!("tape.{}.{mark:08x}", &song[5..]) }
 
 /// It couldn't be done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +48,8 @@ pub struct Desk<S: Shelf> {
     shelf: S,
     /// Keys of the songs, in the order of the list.
     keys: Vec<String>,
+    /// Keys of the recordings: `tape.NN.` with the song's number, then the recording's mark.
+    reels: Vec<String>,
     /// The key of the open song, if it is one's own.
     open: Option<String>,
     /// Ticks since the last key.
@@ -55,7 +62,7 @@ pub struct Desk<S: Shelf> {
 
 impl<S: Shelf> Desk<S> {
     pub fn new(shelf: S) -> Self {
-        let mut d = Desk { studio: Studio::new(), shelf, keys: Vec::new(), open: None, idle: PAUSE, again: 0, volume: 0 };
+        let mut d = Desk { studio: Studio::new(), shelf, keys: Vec::new(), reels: Vec::new(), open: None, idle: PAUSE, again: 0, volume: 0 };
         if let Ok(Some([v])) = d.shelf.read(VOLUME).as_ref().map(|b| b.as_deref()) {
             d.studio.set_volume(*v);
         }
@@ -81,6 +88,7 @@ impl<S: Shelf> Desk<S> {
             self.studio.say = "Can't read your songs now. They are left alone.".into();
             return;
         };
+        self.reels = keys.iter().filter(|k| k.starts_with("tape.")).cloned().collect();
         keys.retain(|k| k.starts_with("song."));
         keys.sort();
         let name = |k: &String| match self.shelf.read(k) {
@@ -108,9 +116,22 @@ impl<S: Shelf> Desk<S> {
     fn open_own(&mut self, key: &str) -> Result<(), &'static str> {
         let bytes = self.shelf.read(key).ok().flatten().ok_or("That song can't be read now. It is left alone.")?;
         match Song::from_bytes(&bytes) {
-            Ok(song) => {
+            Ok(mut song) => {
+                // A recording that can't be read keeps its place: it may be back tomorrow.
+                let mut lost = false;
+                for i in 0..TAPES {
+                    let mark = song.head.tapes[i];
+                    if mark != 0 {
+                        let b = self.shelf.read(&reel_key(key, mark)).ok().flatten();
+                        song.tapes[i] = b.and_then(|b| Tape::from_bytes(&b)).filter(|t| t.mark() == mark).map(Arc::new);
+                        lost |= song.tapes[i].is_none();
+                    }
+                }
                 self.studio.open(song, Home::Own);
                 self.open = Some(key.into());
+                if lost {
+                    self.studio.say = "A recording can't be read now. It stays where it is.".into();
+                }
                 Ok(())
             }
             Err(Trouble::Newer) => Err("That song needs a newer Studio. It is left alone."),
@@ -134,6 +155,7 @@ impl<S: Shelf> Desk<S> {
                 self.studio.say = "Couldn't delete it. It is still there.".into();
                 return;
             }
+            self.sweep(&key, &[]);
             if self.open.as_ref() == Some(&key) {
                 self.open = None;
                 self.studio.open(SONGS[0].song(), Home::Given(0));
@@ -215,7 +237,11 @@ impl<S: Shelf> Desk<S> {
                     return fail(self, "Not saved: 24 songs is the most. Delete one.");
                 }
                 // Only a place that is surely empty.
-                let free = (0..100).map(|i| format!("song.{i:02}")).find(|k| !self.keys.contains(k) && self.shelf.read(k) == Ok(None));
+                let free = (0..100).map(|i| format!("song.{i:02}")).find(|k| {
+                    // Recordings without a song may belong to one in a closed base.
+                    let reels = reel_key(k, 0);
+                    !self.keys.contains(k) && !self.reels.iter().any(|r| r[..8] == reels[..8]) && self.shelf.read(k) == Ok(None)
+                });
                 match free {
                     Some(k) => (k, true),
                     None => return fail(self, "Couldn't save. It will try again."),
@@ -226,9 +252,22 @@ impl<S: Shelf> Desk<S> {
             let name = self.own_name();
             self.studio.rename(name);
         }
+        // First the new recordings, then the song that names them, then away with
+        // those it no longer names: whatever goes wrong, nothing is missing.
+        for t in self.studio.song.tapes.clone().iter().flatten() {
+            let k = reel_key(&key, t.mark());
+            if !self.reels.contains(&k) {
+                if self.shelf.write(&k, &t.to_bytes()).is_err() {
+                    return fail(self, "Couldn't save. It will try again.");
+                }
+                self.reels.push(k);
+            }
+        }
         if self.shelf.write(&key, &self.studio.song.to_bytes()).is_err() {
             return fail(self, "Couldn't save. It will try again.");
         }
+        let named = self.studio.song.head.tapes;
+        self.sweep(&key, &named);
         self.studio.saved();
         if fresh {
             self.studio.say = format!("Saved in Songs as {}.", self.studio.song.head.name.as_str());
@@ -239,6 +278,16 @@ impl<S: Shelf> Desk<S> {
         self.list();
         self.studio.say = say;
         true
+    }
+
+    /// Delete the recordings of this song but for these. If that fails they only take room.
+    fn sweep(&mut self, song: &str, keep: &[u32]) {
+        let own = reel_key(song, 0);
+        for k in self.reels.clone() {
+            if k.starts_with(&own[..8]) && !keep.iter().any(|m| reel_key(song, *m) == k) && self.shelf.delete(&k).is_ok() {
+                self.reels.retain(|r| *r != k);
+            }
+        }
     }
 
     /// One tick. `late` samples are worked out but not yet heard. True if there is something new to show.
@@ -254,6 +303,10 @@ impl<S: Shelf> Desk<S> {
     /// Save if it is time to. Apart from [`tick`](Self::tick), so that nobody holds
     /// the engine while the memory is slow. True if there is something new to show.
     pub fn save_if_due(&mut self) -> bool {
+        if self.studio.develop() {
+            self.idle = 0;
+            return true;
+        }
         let long = if self.studio.sounding { LONG_PAUSE } else { PAUSE };
         if self.unsaved() && self.idle >= long && self.again == 0 {
             self.save();

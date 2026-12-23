@@ -142,6 +142,17 @@ impl Machine {
                 self.set(rd, v);
             }
             0x0f => {}
+            // Counting who shares a recording. One core, so nobody comes between.
+            0x2f => {
+                let old = self.load(a, 4);
+                match f7 >> 2 {
+                    0 => self.store(a, 4, old.wrapping_add(b)),
+                    1 | 3 => self.store(a, 4, b),
+                    _ => {}
+                }
+                self.set(rd, if f7 >> 2 == 3 { 0 } else { old });
+                self.cycles += 3;
+            }
             0x73 => {
                 self.pc = next;
                 return true;
@@ -228,9 +239,9 @@ fn main() {
             m.mem[to..to + n].copy_from_slice(&elf[from..from + n]);
         }
     }
-    const NAMES: [&str; 11] = [
+    const NAMES: [&str; 12] = [
         "Night bus", "Glass stairs", "Tin robots", "Low tide", "Market day", "Last train", "eight Drums", "eight Noises", "eight Waves", "eight Bells",
-        "eight Strings",
+        "eight Strings", "eight Tapes",
     ];
     println!("cycles a sample                 mean   most (in one block of 256)");
     let (mut which, mut start, mut blocks) = (0, (0, 0), vec![]);

@@ -1,6 +1,6 @@
 # Studio
 
-A music studio for [Precursor](https://precursor.dev) on the Xous OS: eight tracks, a grid you change while it plays, five ways to make a sound, and six songs to take apart. Every sound is worked out as it is needed, from whole numbers. There are no recordings in it.
+A music studio for [Precursor](https://precursor.dev) on the Xous OS: eight tracks, a grid you change while it plays, five ways to make a sound and a sampler, and six songs to take apart. Every sound is worked out as it is needed, from whole numbers, or recorded by you.
 
 Status: builds against xous-core without warnings, clippy-clean, host tests pass (`cd core && cargo test`). It has run on the real Xous, with its real audio server, in an emulator of the whole device. That emulator has a model of the audio chip, made for this, that writes down every sample the loudspeaker would get. **It has never been heard on a real device.** What changed when: [CHANGELOG.md](CHANGELOG.md).
 
@@ -10,6 +10,7 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 - **Two rows of letters are a piano.** If the song has a scale, only notes of that scale are on the keys. On the drum tracks they are drums, soft below and loud above. With `c` on, what you play is written into the pattern.
 - **Every step has its own note, loudness, length, number of hits, slide and, on the last track, chord.** `v` holds a step: the knobs then change that step and no other, up to three knobs a step.
 - **Sound** (F2): sixteen knobs and five machines. Drum, Noise, Wave, Bell and String. The wave is drawn as you turn. 26 ready-made sounds to start from.
+- **Recordings** (F2 twice): from the microphone, from the pattern that plays, or one of six that come with it. Studio finds the pitch, so that the letters play it in tune, and the hits, so that a rhythm falls into slices and lands on the steps. Trim, loop without a seam, play backwards. Four to a song, six seconds together.
 - **Song** (F3): up to 48 rows, each a pattern, how often, how much higher, and who plays. Tempo, key, scale, swing, echo, and how far the kick pushes the rest down.
 - **Mixer** (`9`): levels, echo, loudness meters, and for the whole mix loudness, low, high and volume, behind a limiter that looks ahead. One key listens to what you play and balances the tracks. A sound check shows how well the sound gets out.
 - **Stage** (`0`): eight performers who hop when they play. Send one to sleep, sweep the whole mix, take the drums out, stutter, or throw everything into the echo. The last three end by themselves at the next bar.
@@ -23,7 +24,7 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 | Where | Key | Action |
 |---|---|---|
 | Everywhere | Space | Play or stop. A pattern on Beat and Sound, the song on Song and Stage |
-| | F1 F2 F3 | Beat, Sound, Song. F3 again: all songs |
+| | F1 F2 F3 | Beat, Sound, Song. F2 again: recordings. F3 again: all songs |
 | | F4 | Back to Beat; from there, leave |
 | | `a` to `l`, `q` to `p` | Play. With Shift: loud |
 | | `z` `x` | Octave down, up |
@@ -43,6 +44,8 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 | | Enter | One row down |
 | | `v`, `b` | Hold a step, the next step |
 | | Backspace | On a held step: this knob as the track has it |
+| Recordings | ↑ ↓, ← → or `n` `m`, Enter | Choose a line, change it, do it |
+| | Backspace | Remove the recording. `,` brings it back |
 | Song | arrows, `n` `m` | Move, change |
 | | Enter, Backspace | Add a row, remove it |
 | Songs | Enter, Backspace | Open, delete one of your own (it asks) |
@@ -59,8 +62,9 @@ On a computer, by the tests and by `tools/cycles`:
 - **No false tones** louder than 53 dB below the note, for every wave and bell setting tried.
 - **No clicks**: starting, starting again and stopping never jump by more than the notes themselves do plus a thirtieth of full loudness.
 - **Always the same**: a song gives the same samples however many are asked for at once. Checksums of all six are in `core/tests/checksums.txt`.
-- **Processor**: 1,360 to 1,810 cycles a sample on average for the six songs, 2,955 for eight wide waves with filter and echo, the worst found. The device has 12,500. This is a RISC-V program run in a counting simulator with guessed costs for memory and multiplication; cache misses are not counted, so the real number will be higher. Starting takes about 0.3 seconds by the same count.
-- **Memory**: at most 275 KB in a run of 3,000 random keys.
+- **Processor**: 1,490 to 1,950 cycles a sample on average for the six songs, 3,010 for eight wide waves with filter and echo. The worst single block found took 3,810, with eight recordings in loops. The device has 12,500. This is a RISC-V program run in a counting simulator with guessed costs for memory and multiplication; cache misses are not counted, so the real number will be higher. Starting takes about 0.3 seconds by the same count.
+- **Memory**: at most 313 KB, after 3,000 random keys and with the recordings full.
+- **Recordings**: the pitch is found within 1 cent for steady tones from 75 to 820 Hz, and any recording plays any note within 1 cent.
 - **Nothing flashes**: every page of every song played for 25 seconds, and no piece of the screen 42 dots wide turned dark and light more than three times in a second.
 
 ## Storage
@@ -69,6 +73,7 @@ On a computer, by the tests and by `tools/cycles`:
 |---|---|---|
 | `studio.songs` | `song.00` and on | One song each, 1 to 5 KB, with a version and a checksum |
 | | `open` | Which song was open |
+| | `tape.NN.` and a number | A recording of song NN, up to 48 KB, with a checksum. It never changes |
 | | `volume` | One byte |
 
 - The six songs can't be changed. The first change makes a song of your own, named "My night bus" for example. There is room for 24.
@@ -83,9 +88,11 @@ On a computer, by the tests and by `tools/cycles`:
 - Where there is no loudspeaker, in hosted mode for example, it plays in silence and says so. The tempo is then only roughly right.
 - 8,000 samples a second, one channel. Nothing above 4 kHz can be heard: hats and cymbals are darker than you may be used to.
 - On the device a key should be heard about 0.13 seconds later: three blocks of sound wait their turn, more if something holds it up.
+- Recordings are kept in eight bits and at 8,000 samples a second: about like a telephone. More than an octave above where they were made they get rough.
+- The microphone has only been tried in the emulator, with a sound file in its place.
 - One note at a time on each track, except the last, which plays chords of up to four.
 - Songs can't leave the device yet, neither as a sound file nor as a song.
-- The audio chip hands out what the microphone hears whenever it takes sound. Studio throws that away at once.
+- The audio chip hands out what the microphone hears whenever it takes sound. Studio throws that away unless the page says it is recording.
 
 ## Building
 
@@ -103,6 +110,8 @@ Host tests alone: `cd core && cargo test`. In `core/`, all songs as sound files:
 core/src/math.rs      sines, powers, wave tables, in whole numbers
 core/src/voice.rs     the five machines, filter, envelopes
 core/src/engine.rs    time, mixing, echo, stage tricks, limiter
+core/src/tape.rs      recordings: pitch, hits, starting and stopping by itself
+core/src/tapes.rs     the six that come with it
 core/src/feed.rs      how much sound to keep ready
 core/src/song.rs      what a song is, and how it is written down
 core/src/songs.rs     the six songs

@@ -6,6 +6,7 @@
 
 use crate::math::*;
 use crate::song::*;
+use crate::tape::{self, Take};
 use crate::voice::*;
 
 /// Longest echo, just over a second.
@@ -33,6 +34,8 @@ pub struct Look {
     pub squeeze: u8,
     /// Goes up by one each time a track starts a note.
     pub hits: [u8; TRACKS],
+    /// Where in its recording each track is, in samples. `u16::MAX` if it plays none.
+    pub places: [u16; TRACKS],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +120,8 @@ pub struct Engine {
     peak: [i32; TRACKS],
     power: [u64; TRACKS],
     counted: [u32; TRACKS],
+    /// The recording being made.
+    pub take: Option<Take>,
     /// The last sample, and what is left of a sound that was cut off.
     last: i32,
     tail: i32,
@@ -176,6 +181,7 @@ impl Engine {
             peak: [0; TRACKS],
             power: [0; TRACKS],
             counted: [0; TRACKS],
+            take: None,
             last: 0,
             tail: 0,
             ready: [0; BLOCK],
@@ -281,7 +287,17 @@ impl Engine {
     pub fn sweeping(&self) -> i32 { self.sweep }
 
     /// Nothing to hear for about two seconds, and nothing to come.
-    pub fn quiet(&self) -> bool { !self.playing && self.quiet > 1000 }
+    pub fn quiet(&self) -> bool { !self.playing && self.take.is_none() && self.quiet > 1000 }
+
+    /// Somebody waits for the microphone.
+    pub fn listening(&self) -> bool { self.take.as_ref().is_some_and(|t| t.from == tape::From::Microphone) }
+
+    /// What the microphone hears, 8000 samples a second.
+    pub fn hear(&mut self, samples: &[i16]) {
+        if self.listening() {
+            self.take.iter_mut().for_each(|t| t.hear(samples));
+        }
+    }
 
     /// Samples given out so far.
     pub fn clock(&self) -> u64 { self.clock }
@@ -307,13 +323,14 @@ impl Engine {
         self.spare.silence();
         let n = Note { pitch: pitch(note), above: &[0], loud: 100, blocks: (samples * 5 / 8 / BLOCK) as u32, slide: false, held: [FREE; HELD] };
         self.spare.start(&n, &patch, 7);
+        let tape = self.song.tape_of(&patch).cloned();
         let mut buf = [0; BLOCK];
         let mut have = BLOCK;
         for o in out {
             *o = (0, 0);
             for _ in 0..each {
                 if have == BLOCK {
-                    if !self.spare.block(&patch, &self.tables, &mut buf) {
+                    if !self.spare.block(&patch, tape.as_deref(), &self.tables, &mut buf) {
                         buf = [0; BLOCK];
                     }
                     have = 0;
@@ -395,7 +412,9 @@ impl Engine {
                 self.skip = None;
                 continue;
             }
-            let mut n = self.as_note(&s, if track < DRUMS { 0 } else { row.shift as i32 });
+            // A piece of a recording is a piece, not a pitch.
+            let still = track < DRUMS || self.song.pieces(&self.song.head.patches[track]) > 1;
+            let mut n = self.as_note(&s, if still { 0 } else { row.shift as i32 });
             if s.roll > 1 {
                 let every = self.step_length(self.step) / s.roll as i32;
                 n.blocks = (every / 256 / BLOCK as i32).max(3) as u32;
@@ -467,7 +486,8 @@ impl Engine {
         let throw = self.tricks[Trick::Throw as usize];
         for (t, v) in self.voices.iter_mut().enumerate() {
             let patch = &self.song.head.patches[t];
-            if !v.block(patch, &self.tables, &mut buf) {
+            let tape = self.song.tape_of(patch).map(|t| &**t);
+            if !v.block(patch, tape, &self.tables, &mut buf) {
                 continue;
             }
             any = true;
@@ -555,13 +575,18 @@ impl Engine {
         let room = if most > EDGE { ((EDGE as i64 * ONE as i64) / most as i64) as i32 } else { ONE };
         let gain = (self.gain + ((ONE - self.gain) >> 7) + 1).min(self.room).min(room);
         let mut loudest = 0;
-        for i in 0..BLOCK {
+        let mut dry = [0i16; BLOCK];
+        for (i, dry) in dry.iter_mut().enumerate() {
             let g = self.gain + (gain - self.gain) * (i as i32 + 1) / BLOCK as i32;
             let y = part(self.ahead[i], g).clamp(-EDGE, EDGE);
             self.scope[(self.clock as usize + i) % 256] = (y >> 8) as i8;
             loudest |= y.unsigned_abs();
+            *dry = y as i16;
             self.ready[i] = (part(y, self.volume) + self.tail).clamp(-32000, 32000) as i16;
             self.tail -= self.tail / 32 + self.tail.signum();
+        }
+        if let Some(t) = self.take.as_mut().filter(|t| t.from == tape::From::Studio) {
+            t.hear(&dry);
         }
         (self.gain, self.room, self.ahead) = (gain, room, now);
         self.held_back = self.held_back.min(gain);
@@ -592,6 +617,10 @@ impl Engine {
             levels: core::array::from_fn(|t| meter(core::mem::take(&mut self.peak[t]))),
             squeeze: meter(ONE) - meter(core::mem::replace(&mut self.held_back, ONE)),
             hits: self.hits,
+            places: core::array::from_fn(|t| match self.song.head.patches[t].machine {
+                Machine::Tape(_) => self.voices[t].place().min(u16::MAX as usize) as u16,
+                _ => u16::MAX,
+            }),
         };
     }
 }

@@ -167,7 +167,8 @@ fn random_keys() {
             assert!(Picture::width(&s.say, Face::Small) <= 318, "too long: {}", s.say);
             if i % 7 == 0 {
                 screens::draw(s, &mut picture);
-                assert_eq!(Song::from_bytes(&s.song.to_bytes()).as_ref(), Ok(&s.song), "round {round} key {i}");
+                let back = Song::from_bytes(&s.song.to_bytes());
+                assert!(back.is_ok_and(|b| b.head == s.song.head && b.patterns == s.song.patterns), "round {round} key {i}");
             }
         }
         assert!(shelf.songs() <= MOST);
@@ -175,12 +176,13 @@ fn random_keys() {
             assert!(Song::from_bytes(v).is_ok(), "{k}");
         }
     }
-    assert_eq!(seen.len(), 8, "{seen:?}");
+    assert_eq!(seen.len(), 9, "{seen:?}");
 }
 
 /// Back through everything, then forward through everything.
 #[test]
 fn undo_goes_all_the_way() {
+    let mut cuts = 0;
     for round in 0..30 {
         let mut d = Dice(round);
         let mut b = Bench::new(&Drawer::default());
@@ -196,16 +198,20 @@ fn undo_goes_all_the_way() {
         }
         let last = b.desk.studio.song.clone();
         let mut n = 0;
-        while b.desk.studio.say != "Nothing left to undo." {
+        while !b.desk.studio.say.starts_with("Nothing left to undo.") {
             b.keys(",");
             n += 1;
         }
-        assert!(b.desk.studio.song == first, "round {round} after {n}");
+        // Six seconds of old recordings are too much to remember; it says so.
+        let cut = b.desk.studio.say.contains("forgotten");
+        cuts += cut as u32;
+        assert!(cut || b.desk.studio.song == first, "round {round} after {n}");
         while b.desk.studio.say != "Nothing to do again." {
             b.keys(".");
         }
         assert!(b.desk.studio.song == last, "round {round}");
     }
+    assert!(cuts <= 2, "{cuts} of 30 forgot something");
 }
 
 #[test]
@@ -484,7 +490,8 @@ fn nothing_flashes() {
 fn it_is_small_and_quick() {
     MINE.with(|m| m.set(true));
     WATCH.store(true, SeqCst);
-    let mut b = Bench::new(&Drawer::default());
+    let shelf = Drawer::default();
+    let mut b = Bench::new(&shelf);
     let (mut p, mut shown) = (canvas(), canvas());
     let mut d = Dice(5);
     for _ in 0..3000 {
@@ -493,11 +500,20 @@ fn it_is_small_and_quick() {
         screens::draw(&b.desk.studio, &mut p);
         p.changes(&mut shown, |_, _| {});
     }
+    // Every recording full, some more in the past, and a new one on its way.
+    b.desk.studio.microphone = true;
+    b.keys("\x04\x04\x04\x01");
+    let s = &mut b.desk.studio;
+    (s.page, s.track, s.reel, s.item, s.ready) = (Page::Tapes, 5, 0, 7, 1);
+    b.keys("\n>\n^^^^^^^>_______\n^^^^^^^>_______>>\n^^^^^^^>_______\n__^^^^\n");
+    b.engine.hear(&[9000; 20_000]);
+    b.wait(100);
+    let used: usize = b.desk.studio.song.tapes.iter().flatten().map(|t| t.len()).sum();
     WATCH.store(false, SeqCst);
     // The files are on flash, not in memory.
-    let files: usize = b.desk.studio.shelf.len() * 5000;
-    println!("most memory: {} KB", PEAK.load(SeqCst) / 1024);
-    assert!(PEAK.load(SeqCst) - files.min(100_000) < 300 * 1024);
+    let files: usize = shelf.files.borrow().values().map(|f| f.len()).sum();
+    println!("most memory: {} KB, {} KB of it recordings; files {} KB", (PEAK.load(SeqCst) - files) / 1024, used / 1024, files / 1024);
+    assert!(used > 40_000 && PEAK.load(SeqCst) - files < 340 * 1024, "{used} {}", PEAK.load(SeqCst));
 
     for page in ["\x01", "0", "9", "\x03", "\x02"] {
         b.desk.studio.page = Page::Songs;
@@ -534,7 +550,7 @@ fn write_a_save() {
     let shelf = Drawer::default();
     let mut b = Bench::new(&shelf);
     // A given song, a new step, a held knob, a changed sound, a new row.
-    b.keys("2>>\n>>>>\n5v>>^^^v\x02>>>>__\x03___\nn");
+    b.keys("8\x02\x02_______\n\x042>>\n>>>>\n5v>>^^^v\x02>>>>__\x03___\nn");
     b.wait(80);
     for (k, v) in shelf.files.borrow().iter() {
         std::fs::write(format!("tests/saves/{name}.{k}"), v).unwrap();
@@ -553,15 +569,28 @@ fn old_saves_open() {
         let shelf = Drawer::default();
         shelf.files.borrow_mut().insert("song.00".into(), std::fs::read(&path).unwrap());
         shelf.files.borrow_mut().insert("open".into(), b"song.00".to_vec());
+        // Its recordings, from 0.3.0 on.
+        for f in std::fs::read_dir("tests/saves").unwrap() {
+            let path = f.unwrap().path();
+            if let Some(key) = path.file_name().unwrap().to_str().unwrap().strip_prefix(&format!("{version}.")).filter(|k| k.starts_with("tape.")) {
+                shelf.files.borrow_mut().insert(key.into(), std::fs::read(&path).unwrap());
+            }
+        }
         let b = Bench::new(&shelf);
         let (s, given) = (&b.desk.studio, SONGS[0].song());
         assert_eq!((s.home, s.song.head.name.as_str()), (Home::Own, "My night bus"), "{version}: {}", s.say);
         assert_ne!(s.song, given);
         // Everything but the few things that were changed is as it was given.
-        assert_eq!(s.song.head.patches[7], given.head.patches[7], "{version}");
+        assert_eq!(s.song.head.patches[6], given.head.patches[6], "{version}");
+        if version.starts_with("0.1") || version.starts_with("0.2") {
+            assert_eq!(s.song.head.patches[7], given.head.patches[7], "{version}");
+        } else {
+            assert_eq!(s.song.tapes[0].as_ref().unwrap().name.as_str(), "Boots and cats", "{version}");
+            assert_eq!(s.song.pieces(&s.song.head.patches[7]), 8, "{version}");
+        }
         assert_eq!((s.song.head.push, s.song.head.low, s.song.head.high), (50, 50, 50), "{version}");
         assert_eq!(s.song.patterns[3], given.patterns[3], "{version}");
-        assert_eq!(Song::from_bytes(&s.song.to_bytes()).unwrap(), s.song);
+        assert_eq!(Song::from_bytes(&s.song.to_bytes()).unwrap().head, s.song.head);
     }
     assert!(versions >= 1);
 }
@@ -646,4 +675,139 @@ fn sound_check() {
     b.engine.render(&mut y);
     // After the last of the check has faded.
     assert_eq!(x[4000..], y[4000..]);
+}
+
+/// The whole way: take a ready-made recording, cut it, put it on the steps, undo.
+#[test]
+fn a_recording_becomes_a_beat() {
+    let mut b = Bench::new(&Drawer::default());
+    let before = b.desk.studio.song.clone();
+    b.keys("2\x02\x02_______\n");
+    let s = &b.desk.studio;
+    assert_eq!((s.page, s.song.head.patches[1].machine, s.pieces()), (Page::Tapes, Machine::Tape(0), 8));
+    let with = s.song.clone();
+    b.keys("_\n");
+    let line = b.desk.studio.song.patterns[0].tracks[1];
+    let on: Vec<(usize, u8)> = (0..STEPS).filter(|i| line[*i].on()).map(|i| (i, line[i].note - 60)).collect();
+    // Eight hits, a bar long: every second step.
+    assert_eq!(on, (0..8).map(|i| (i * 2, i as u8)).collect::<Vec<_>>());
+    b.keys(" ");
+    let hits = b.engine.look(0).hits[1];
+    b.wait(20);
+    assert!(b.engine.look(0).hits[1].wrapping_sub(hits) >= 3 && b.desk.studio.meters[1] > 60);
+    b.keys(",");
+    assert!(b.desk.studio.song == with);
+    b.keys(",");
+    assert!(b.desk.studio.song == before);
+    b.keys("..");
+    assert_eq!(b.desk.studio.song.patterns[0].tracks[1], line);
+}
+
+/// Recordings are kept beside their song, once each, and go when it goes.
+#[test]
+fn recordings_are_kept() {
+    let shelf = Drawer::default();
+    let mut b = Bench::new(&shelf);
+    let reels = |s: &Drawer| s.files.borrow().keys().filter(|k| k.starts_with("tape.")).cloned().collect::<Vec<_>>();
+    // Two of them, one replaced before it was ever saved.
+    b.keys("5\x02\x02_______\n>\n^^^^^^^>_______>\n");
+    b.wait(80);
+    assert_eq!((shelf.songs(), reels(&shelf).len()), (1, 2), "{}", b.desk.studio.say);
+    let song = b.desk.studio.song.clone();
+    let mut b = Bench::new(&shelf);
+    assert!(b.desk.studio.song == song && b.desk.studio.song.tapes.iter().flatten().count() == 2);
+    // Removed, saved: gone. Brought back, saved: there again.
+    b.keys("5\x02\x02^\n");
+    b.wait(80);
+    assert_eq!(reels(&shelf).len(), 1);
+    b.keys(",");
+    b.wait(80);
+    assert_eq!(reels(&shelf).len(), 2);
+    assert!(Bench::new(&shelf).desk.studio.song == song);
+    // One that is damaged keeps its place, and the song opens.
+    let key = reels(&shelf)[0].clone();
+    let good = shelf.files.borrow()[&key].clone();
+    shelf.files.borrow_mut().get_mut(&key).unwrap()[500] ^= 4;
+    let mut c = Bench::new(&shelf);
+    assert!(c.desk.studio.say.contains("can't be read"), "{}", c.desk.studio.say);
+    assert_eq!(c.desk.studio.song.head, song.head);
+    c.keys("1>\n");
+    c.wait(80);
+    shelf.files.borrow_mut().insert(key, good);
+    assert_eq!(Bench::new(&shelf).desk.studio.song.tapes, song.tapes);
+    // Deleted with its song.
+    b.desk.reload();
+    b.desk.studio.page = Page::Songs;
+    b.desk.studio.pick = SONGS.len() + 1;
+    b.keys("\x08\n");
+    assert_eq!((shelf.songs(), reels(&shelf).len()), (0, 0));
+}
+
+/// A song in a closed base leaves its recordings in sight. Nobody may take its number.
+#[test]
+fn recordings_of_a_hidden_song_are_left_alone() {
+    let shelf = Drawer::default();
+    let mut b = Bench::new(&shelf);
+    b.keys("5\x02\x02_______\n");
+    b.wait(80);
+    let hidden = shelf.files.borrow_mut().remove("song.00").unwrap();
+    b.desk.reload();
+    b.keys("1>\n");
+    b.wait(80);
+    assert!(shelf.files.borrow().contains_key("song.01"));
+    b.desk.studio.page = Page::Songs;
+    b.desk.studio.pick = SONGS.len() + 1;
+    b.keys("\x08\n");
+    shelf.files.borrow_mut().insert("song.00".into(), hidden);
+    shelf.files.borrow_mut().insert("open".into(), b"song.00".to_vec());
+    assert!(Bench::new(&shelf).desk.studio.song.tapes[0].is_some());
+}
+
+/// From the microphone to the piano.
+#[test]
+fn sing_into_it() {
+    let mut b = Bench::new(&Drawer::default());
+    b.keys("6\x02\x02_____\n");
+    assert!(b.desk.studio.say.contains("No microphone") && b.engine.take.is_none());
+    b.desk.studio.microphone = true;
+    b.keys("\n");
+    assert!(b.engine.listening() && !b.engine.quiet());
+    let hum: Vec<i16> = (0..8000).map(|i| ((i as f64 * 196.0 / 8000.0 * std::f64::consts::TAU).sin() * 5000.0) as i16).collect();
+    b.engine.hear(&[0; 6000]);
+    b.wait(1);
+    assert!(b.desk.studio.making.unwrap().waiting);
+    b.engine.hear(&hum);
+    b.wait(1);
+    assert!(!b.desk.studio.making.unwrap().waiting);
+    // Other keys do nothing meanwhile.
+    b.keys("a5,");
+    b.engine.hear(&[0; 9000]);
+    b.wait(3);
+    let s = &b.desk.studio;
+    assert!(s.making.is_none() && s.say.contains("a G3"), "{}", s.say);
+    assert_eq!((s.track, s.song.head.patches[5].machine), (5, Machine::Tape(0)));
+    // Forgotten halfway: nothing changes.
+    let song = s.song.clone();
+    b.keys("\n");
+    assert_eq!(b.desk.studio.reel, 1, "the first recording is left alone");
+    b.engine.hear(&[0; 6000]);
+    b.engine.hear(&hum);
+    b.keys("\x08");
+    b.wait(3);
+    assert!(b.desk.studio.song == song && b.engine.take.is_none() && b.engine.quiet() || b.engine.playing());
+}
+
+/// Six seconds, and not a sample more, however it is filled.
+#[test]
+fn room_for_six_seconds() {
+    let mut b = Bench::new(&Drawer::default());
+    b.keys("5\x02\x02_______");
+    for _ in 0..4 {
+        b.keys("\n^^^^^^^>_______");
+    }
+    let used: usize = b.desk.studio.song.tapes.iter().flatten().map(|t| t.len()).sum();
+    assert!(used <= studio_core::tape::ROOM && used > 30_000, "{used}");
+    assert!(b.desk.studio.say.is_empty());
+    b.keys("^^^^^^^>_______\n");
+    assert!(b.desk.studio.song.tapes.iter().flatten().map(|t| t.len()).sum::<usize>() <= studio_core::tape::ROOM);
 }

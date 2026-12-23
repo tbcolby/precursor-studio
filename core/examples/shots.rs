@@ -38,9 +38,20 @@ fn main() {
         ("stage_muted", "0 ~~~~~~~~~~~~~~~~~~~~~~~27b^^^~~~~~~~~~~~~~~~~~~~~~~"),
         ("mixer_whole", " ~~~~~~~~~~~~~~~~~~~~~~9<<<<^^^^^^^^^^~~~~~~~~~~~~"),
         ("check", "9c\n~~~~~~~~~~"),
+        ("tapes_empty", "5\x02\x02"),
+        ("tapes_beat", "4\x02\x02_______\n"),
+        ("tapes_aah", "6\x02\x02_______<\n^^^^^^>>>>>>>>>>>>_<<<<<<<<<<<<<<<"),
+        ("tapes_spread", "2\x02\x02_______\n_\n\x01"),
+        ("tapes_wait", "6\x02\x02_____\n~~~~"),
+        ("tapes_pattern", "6\x02\x02______\n~~~~~~~~~~~~~~~~~~~~~~"),
+        ("tapes_made", "4\x02\x02______\n~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"),
+        ("tapes_sound", "2\x02\x02_______\n_\n\x02\x02"),
+        ("beat_slices", "2\x02\x02_______\n_\n\x01>>>>"),
+        ("tapes_cut", "6\x02\x02_______<\n^^^^^^>>>>>>>>>>>>_<<<<<<<<<<<<<<<"),
         ("help", "?"),
     ] {
         let mut s = Studio::new();
+        s.microphone = true;
         let mut e = Engine::new(&s.song);
         let mut p = Picture::new(SIZE.0, SIZE.1);
         for c in keys.chars() {
@@ -49,6 +60,7 @@ fn main() {
                     e.render(&mut [0; 500]);
                     s.conduct(&mut e);
                     s.watch(&mut e, 0);
+                    s.develop();
                     continue;
                 }
                 '<' => Key::Left,

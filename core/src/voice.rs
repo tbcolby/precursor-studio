@@ -4,7 +4,8 @@
 use alloc::vec::Vec;
 
 use crate::math::*;
-use crate::song::{knob, Machine, Patch, FREE, HELD, KNOBS};
+use crate::song::{knob, piece, pieces, way, Machine, Patch, Way, FREE, HELD, KNOBS};
+use crate::tape::Tape;
 
 /// Samples in a block: 2 ms.
 pub const BLOCK: usize = 16;
@@ -149,7 +150,7 @@ impl Set {
         let k = &knobs;
         Set {
             // A drum may hit within a block. A tuned note that did would click.
-            attack: ((1 << 30) / blocks(k[knob::ATTACK]).max(if matches!(machine, Machine::Drum | Machine::Noise) { 256 } else { 384 })) << 8,
+            attack: ((1 << 30) / blocks(k[knob::ATTACK]).max(if matches!(machine, Machine::Drum | Machine::Noise | Machine::Tape(_)) { 256 } else { 384 })) << 8,
             decay: fade(blocks(k[knob::DECAY])),
             release: fade(blocks(k[knob::RELEASE]).max(800)),
             // The bending envelope has a knob of its own.
@@ -233,6 +234,8 @@ pub struct Voice {
     stopped: bool,
     held: [(u8, u8); HELD],
     lfo: u32,
+    /// The recording hasn't been found its place yet.
+    fresh: bool,
     osc: [Osc; NOTES],
     filter: Filter,
     noise: Noise,
@@ -264,6 +267,7 @@ impl Voice {
             stopped: false,
             held: [FREE; HELD],
             lfo: 0,
+            fresh: true,
             osc: [Osc::default(); NOTES],
             filter: Filter::default(),
             noise: Noise::new(1),
@@ -321,6 +325,7 @@ impl Voice {
         self.stage = Stage::Attack;
         (self.env, self.bend, self.gain, self.depth) = (0, 1 << 30, 0, 0);
         self.lfo = 0;
+        self.fresh = true;
         self.filter = Filter::default();
         self.noise = Noise::new(seed);
         self.set = Set::default();
@@ -382,14 +387,15 @@ impl Voice {
 
     /// The next 16 samples, added to nothing: `out` is overwritten.
     /// Returns false, and leaves `out` alone, if there is nothing to hear.
-    pub fn block(&mut self, patch: &Patch, t: &Tables, out: &mut Buf) -> bool {
+    /// `tape` is the recording the patch asks for.
+    pub fn block(&mut self, patch: &Patch, tape: Option<&Tape>, t: &Tables, out: &mut Buf) -> bool {
         if !self.on() {
             return false;
         }
         out.fill(0);
         if self.stage != Stage::Off {
             let k = patch.with(&self.held);
-            self.sound(patch.machine, &k, t, out);
+            self.sound(patch.machine, &k, tape, t, out);
         }
         if self.rest != 0 {
             for x in out.iter_mut() {
@@ -403,7 +409,7 @@ impl Voice {
         true
     }
 
-    fn sound(&mut self, machine: Machine, k: &[u8; KNOBS], t: &Tables, out: &mut Buf) {
+    fn sound(&mut self, machine: Machine, k: &[u8; KNOBS], tape: Option<&Tape>, t: &Tables, out: &mut Buf) {
         let mut k = *k;
         if self.stopped {
             k[knob::RELEASE] = k[knob::RELEASE].min(68);
@@ -415,9 +421,11 @@ impl Voice {
         let k = &k;
         // Envelopes.
         let drum = matches!(machine, Machine::Drum | Machine::Noise);
+        // A recording that is played to its end doesn't care how long the note is.
+        let to_end = matches!(machine, Machine::Tape(_)) && matches!(way(k[3]), Way::Once | Way::Back);
         if self.left > 0 {
             self.left -= 1;
-            if self.left == 0 && !drum {
+            if self.left == 0 && !drum && !to_end {
                 self.stage = Stage::Release;
             }
         }
@@ -462,12 +470,14 @@ impl Voice {
         let pitch = self.pitch + vibrato;
 
         // Sound. Everything comes out at about the same strength.
+        let mut over = false;
         match machine {
             Machine::Drum => self.drum(k, t, bend, out),
             Machine::Noise => self.metal(k, t, out),
             Machine::Wave => self.wave(k, t, pitch, out),
             Machine::Fm => self.fm(k, t, pitch, bend, out),
             Machine::String => self.string(k, out),
+            Machine::Tape(_) => over = tape.is_none_or(|tape| self.tape(k, tape, pitch, out)),
         }
 
         // Filter.
@@ -502,7 +512,7 @@ impl Voice {
             Stage::Hold => self.env < one >> 13 && (drum || k[knob::SUSTAIN] == 0),
             _ => false,
         };
-        if done {
+        if done || over {
             self.stage = Stage::Off;
             self.rest += self.out;
             self.out = 0;
@@ -658,6 +668,90 @@ impl Voice {
                 *x += ((y >> 7).clamp(-60000, 60000) * share) >> 7;
             }
         }
+    }
+}
+
+impl Voice {
+    /// Where in the recording it is.
+    pub fn place(&self) -> usize { if self.fresh || self.stage == Stage::Off { usize::MAX } else { (self.osc[0].a >> 16) as usize } }
+
+    /// True when it has come to its end.
+    fn tape(&mut self, k: &[u8; KNOBS], tape: &Tape, pitch: i32, out: &mut Buf) -> bool {
+        let n = self.above.len();
+        let cut = pieces(tape, k);
+        let way = way(k[3]);
+        let share = CROWD[n - 1];
+        let data = tape.data();
+        let mut over = true;
+        for (o, above) in self.osc[..n].iter_mut().zip(self.above) {
+            let note = pitch + *above as i32 * SEMITONE;
+            // Cut up, a note says which piece. Whole, it says how fast.
+            let ((from, to), speed) = if cut > 1 {
+                let i = (self.target / SEMITONE + *above as i32 - 60).rem_euclid(cut as i32) as usize;
+                (piece(tape, k, i), exp2((pitch - self.target) * 64 / 3))
+            } else {
+                (piece(tape, k, 0), exp2((note - tape.pitch.unwrap_or(60 * SEMITONE)) * 64 / 3))
+            };
+            let (first, last) = ((from as u32) << 16, (to as u32) << 16);
+            let speed = speed.clamp(1 << 10, 8 << 16);
+            // Where a loop comes round, its end and its start are mixed.
+            let long = to - from;
+            let blend = if way == Way::Loop && long > 200 { (long / 4).min(480) } else { 0 };
+            if self.fresh {
+                (o.a, o.c) = (if way == Way::Back { last - (1 << 16) } else { first }, 0);
+            }
+            // `c` is set when this note is over.
+            if o.c != 0 {
+                continue;
+            }
+            let read = |at: u32| {
+                let i = (at >> 16) as usize;
+                let f = ((at & 0xffff) >> 2) as i32;
+                let get = |i: usize| data.get(i).map_or(0, |b| crate::tape::unpack(*b));
+                // A smooth line through four neighbours.
+                let (a, b, c, d) = (get(i.wrapping_sub(1)), get(i), get(i + 1), get(i + 2));
+                let (p, q) = (3 * (b - c) + d - a, 2 * a - 5 * b + 4 * c - d);
+                b + ((((((((p * (f >> 2)) >> 12) + q) * (f >> 2)) >> 12) + c - a) * (f >> 2)) >> 13)
+            };
+            for x in out.iter_mut() {
+                let mut y = read(o.a);
+                if blend > 0 {
+                    let left = (last.saturating_sub(o.a) >> 16) as usize;
+                    if left < blend {
+                        let w = ((blend - left) * 32768 / blend) as i32;
+                        let early = read(o.a - (((long - blend) as u32) << 16));
+                        y += (((early - y) as i64 * w as i64) >> 15) as i32;
+                    }
+                } else {
+                    // The last millisecond fades, or the cut would click.
+                    let left = if way == Way::Back { o.a.saturating_sub(first) } else { last.saturating_sub(o.a) };
+                    let left = (left / speed as u32) as i32;
+                    if left < 16 {
+                        y = y * left / 16;
+                    }
+                }
+                *x += (y * share) >> 7;
+                if way == Way::Back {
+                    if o.a < first + speed as u32 {
+                        o.c = 1;
+                        break;
+                    }
+                    o.a -= speed as u32;
+                } else {
+                    o.a = o.a.saturating_add(speed as u32);
+                    if o.a >= last {
+                        if way != Way::Loop {
+                            o.c = 1;
+                            break;
+                        }
+                        o.a = (o.a - (((long - blend) as u32) << 16)).max(first);
+                    }
+                }
+            }
+            over &= o.c != 0;
+        }
+        self.fresh = false;
+        over
     }
 }
 

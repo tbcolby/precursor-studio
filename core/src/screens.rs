@@ -28,6 +28,7 @@ pub fn draw(s: &Studio, p: &mut Picture) {
     match s.page {
         Page::Beat => beat(s, p),
         Page::Sound => sound(s, p),
+        Page::Tapes => tapes(s, p),
         Page::Song => song(s, p),
         Page::Songs => songs(s, p),
         Page::Mixer => mixer(s, p),
@@ -93,9 +94,10 @@ fn footer(s: &Studio, p: &mut Picture) {
     p.fill(area(0, y, w, 1), Dark);
     let back = if s.page == Page::Beat { "Leave" } else { "Back" };
     let mut before = false;
+    let second = if matches!(s.page, Page::Sound | Page::Tapes) { "Tapes" } else { "Sound" };
     let third = if matches!(s.page, Page::Song | Page::Songs) { "Songs" } else { "Song" };
     for (i, (name, on)) in
-        [("Beat", s.page == Page::Beat), ("Sound", s.page == Page::Sound), (third, matches!(s.page, Page::Song | Page::Songs)), (back, false)]
+        [("Beat", s.page == Page::Beat), (second, matches!(s.page, Page::Sound | Page::Tapes)), (third, matches!(s.page, Page::Song | Page::Songs)), (back, false)]
             .into_iter()
             .enumerate()
     {
@@ -119,7 +121,9 @@ fn footer(s: &Studio, p: &mut Picture) {
         Page::Beat if s.playing() => "Space: stop   Enter: step on or off   ?: all keys",
         Page::Beat => "Space: play   Enter: step on or off   ?: all keys",
         Page::Sound if s.hold => "↑↓ change this step only   v: let go",
-        Page::Sound => "←→ choose   ↑↓ turn   v: only this step   ?: keys",
+        Page::Sound => "←→ choose   ↑↓ turn   v: this step   F2: recordings",
+        Page::Tapes if s.reel().is_none() => "↑↓ choose   ←→ which   Enter: do it",
+        Page::Tapes => "↑↓ choose   ←→ turn   letters: play   Enter: do it",
         Page::Song if s.setting == Some(0) => "Enter: type a name   ←→↑↓ move",
         Page::Song if s.setting.is_some() => "n m: less, more   ←→↑↓ move",
         Page::Song => "n m: change   Enter: add a row   Backspace: remove",
@@ -269,7 +273,7 @@ fn long_text(long: u8) -> String {
 }
 
 /// "F#3".
-fn full_note(note: u8) -> String { format!("{}{}", note_name(note), octave(note)) }
+pub fn full_note(note: u8) -> String { format!("{}{}", note_name(note), octave(note)) }
 
 fn details(s: &Studio, p: &mut Picture, y: i32) {
     let w = p.size().0;
@@ -288,6 +292,7 @@ fn details(s: &Studio, p: &mut Picture, y: i32) {
     let wide = (w - 16) / n as i32;
     for i in 0..n {
         let value = match i {
+            0 if s.pieces() > 1 => format!("{} of {}", (step.note as i32 - 60).rem_euclid(s.pieces() as i32) + 1, s.pieces()),
             0 if s.track < DRUMS => match step.note as i32 - 60 {
                 0 => "as is".into(),
                 n if n > 0 => format!("+{n}"),
@@ -306,7 +311,7 @@ fn details(s: &Studio, p: &mut Picture, y: i32) {
             p.pill(a, Dark);
         }
         let ink = if on { Light } else { Dark };
-        p.text(a.x0 + 6, a.y0 + 5, Small, ink, if i == 0 && s.track < DRUMS { "Tune" } else { DETAILS[i] });
+        p.text(a.x0 + 6, a.y0 + 5, Small, ink, if i == 0 && s.pieces() > 1 { "Slice" } else if i == 0 && s.track < DRUMS { "Tune" } else { DETAILS[i] });
         p.text(a.x0 + 6, a.y0 + 18, Bold, ink, &value);
     }
 }
@@ -317,6 +322,23 @@ fn piano(s: &Studio, p: &mut Picture, a: Area) {
     // The note the track plays right now lights up too.
     let sounding = s.playing().then(|| s.song.patterns[s.look.pattern as usize % PATTERNS].tracks[s.track][s.look.step as usize % STEPS]);
     let now = sounding.filter(|x| x.on() && s.mutes >> s.track & 1 == 0).map(|x| x.note);
+    let n = s.pieces();
+    if n > 1 {
+        // A recording in pieces: the keys that have one, in their order.
+        p.text(a.x0, a.y0 + 1, Small, Dark, &format!("{n} slices. Each letter plays one."));
+        for (i, c) in LOWER.chars().chain(UPPER.chars()).take(n).enumerate() {
+            let b = area(a.x0 + i as i32 % 9 * 35 + 2, a.y0 + 14 + i as i32 / 9 * 41, 33, 38);
+            let on = struck(c) || now.is_some_and(|m| (m as i32 - 60).rem_euclid(n as i32) == i as i32);
+            p.pill(b, Dark);
+            if !on {
+                p.pill(b.inside(1), Light);
+            }
+            let ink = if on { Light } else { Dark };
+            p.middle(b.x0 + 16, b.y0 + 8, Bold, ink, &(i + 1).to_string());
+            p.middle(b.x0 + 16, b.y0 + 24, Small, ink, &c.to_string());
+        }
+        return;
+    }
     if s.track < DRUMS {
         for (i, (c, up)) in LOWER.chars().zip(UPPER.chars()).take(DRUMS).enumerate() {
             let b = area(a.x0 + i as i32 * 80, a.y0 + 8, 76, 78);
@@ -391,6 +413,10 @@ fn reading(patch: &Patch, k: usize) -> String {
             SHAPES[(at + 50) / 100].into()
         }
         (Machine::Fm, 0) => ratio(v).1.into(),
+        (Machine::Tape(_), 0 | 1) => format!("{v}%"),
+        (Machine::Tape(_), 2) if v >= 90 => "hits".into(),
+        (Machine::Tape(_), 2) => cuts_text(v, CUTS[(v as usize + 10) / 20]),
+        (Machine::Tape(_), 3) => way_text(v).into(),
         (_, knob::KIND) => match kind(v) {
             Kind::Low => "low",
             Kind::Band => "band",
@@ -494,6 +520,150 @@ fn dial(p: &mut Picture, x: i32, y: i32, r: i32, v: u8, ink: Ink) {
     let (a, b) = (at(r / 4), at(r - 2));
     for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
         p.line((a.0 + dx, a.1 + dy), (b.0 + dx, b.1 + dy), ink);
+    }
+}
+
+// ---- Recordings ----
+
+fn tapes(s: &Studio, p: &mut Picture) {
+    let w = p.size().0;
+    let patch = s.reel_patch();
+    let plays = s.song.head.patches[s.track] == patch;
+    // The four reels.
+    for i in 0..TAPES {
+        let a = area(8 + i as i32 * 81, HEAD + 8, 77, 34);
+        let on = i == s.reel;
+        p.pill(a, if on { Dark } else { Grey });
+        if !on {
+            p.pill(a.inside(1), Light);
+        }
+        let ink = if on { Light } else { Dark };
+        p.text(a.x0 + 7, a.y0 + 6, Bold, ink, &format!("{}", i + 1));
+        match &s.song.tapes[i] {
+            Some(t) => {
+                p.right(a.x1 - 7, a.y0 + 6, Small, ink, &seconds(t.len()));
+                let short: String = t.name.as_str().chars().take(12).collect();
+                p.text(a.x0 + 7, a.y0 + 20, Small, ink, &short);
+            }
+            None => drop(p.text(a.x0 + 7, a.y0 + 20, Small, ink, if s.song.head.tapes[i] == 0 { "empty" } else { "unreadable" })),
+        }
+    }
+    // The picture of it, with what is cut away in grey.
+    let a = area(8, HEAD + 48, w - 16, 104);
+    p.pill(a, Dark);
+    let mid = a.y0 + 52;
+    let left = a.x0 + 8;
+    if let Some(t) = s.reel() {
+        let x_of = |sample: usize| left + (sample * REEL / t.len()) as i32;
+        let (from, to) = region(t, &patch.knobs);
+        for (i, (hi, lo)) in s.reel_shape.iter().enumerate() {
+            let x = left + i as i32;
+            let (hi, lo) = (*hi as i32 * 46 / 128, *lo as i32 * 46 / 128);
+            p.fill(area(x, mid - hi, 1, hi - lo + 1), Light);
+        }
+        for (x0, x1) in [(left, x_of(from)), (x_of(to), left + REEL as i32)] {
+            p.fill(area(x0, a.y0 + 4, x1 - x0, 96), Grey);
+            p.fill(area(x0 + 1, a.y0 + 4, x1 - x0 - 1, 96), Grey);
+        }
+        let n = pieces(t, &patch.knobs);
+        for i in 0..n {
+            let x = x_of(piece(t, &patch.knobs, i).0);
+            if n > 1 || i > 0 || from > 0 {
+                p.fill(area(x, a.y0 + 4, 1, 96), Flip);
+            }
+            if n > 1 && (n <= 16) {
+                let key = LOWER.chars().chain(UPPER.chars()).nth(i).unwrap_or(' ');
+                p.text(x + 3, a.y0 + 5, Small, Light, &key.to_string());
+            }
+        }
+        if n == 1 && to < t.len() {
+            p.fill(area(x_of(to), a.y0 + 4, 1, 96), Flip);
+        }
+        // Where it is now.
+        let at = s.look.places[s.track] as usize;
+        if s.sounding && plays && at < t.len() {
+            p.fill(area(x_of(at) - 1, a.y0 + 4, 3, 96), Flip);
+        }
+        if let Some(pitch) = t.pitch {
+            p.right(a.x1 - 8, a.y1 - 13, Small, Light, &format!("sounds as {}", full_note(((pitch + 128) / 256) as u8)));
+        }
+    } else {
+        p.middle(w / 2, mid - 4, Small, Light, "Nothing on this one yet");
+    }
+    let y = a.y1 + 8;
+    p.text(10, y, Small, Dark, &format!("Played by track {} {}", s.track + 1, TRACK_NAMES[s.track]));
+    p.right(w - 10, y, Small, Dark, &format!("{} left", seconds(s.song.tape_room(TAPES))));
+    // The lines.
+    let y = y + 14;
+    let tall = 22;
+    let cut = s.reel().map_or(1, |t| pieces(t, &patch.knobs));
+    for (i, item) in ITEMS.into_iter().enumerate() {
+        let a = area(8, y + i as i32 * tall, w - 16, tall - 1);
+        let on = s.item == i;
+        if on {
+            p.pill(a, Dark);
+        } else {
+            p.fill(area(a.x0 + 4, a.y1, w - 24, 1), Mist);
+        }
+        let ink = if on { Light } else { Dark };
+        let (name, value): (&str, String) = match item {
+            Item::Which => ("Recording", format!("{} of 4", s.reel + 1)),
+            Item::From => ("From", format!("{}%", patch.knobs[0])),
+            Item::Long => ("Long", format!("{}%", patch.knobs[1])),
+            Item::Slices => ("Slices", cuts_text(patch.knobs[2], cut)),
+            Item::Way => ("Way", way_text(patch.knobs[3]).into()),
+            Item::Microphone => ("Record the microphone", if s.microphone { "Enter" } else { "none here" }.into()),
+            Item::Pattern => ("Record this pattern", format!("{}  Enter", Studio::pattern_label(s.pattern))),
+            Item::Ready => ("Ready-made", format!("← {} →  Enter", crate::tapes::NAMES[s.ready])),
+            Item::Spread => ("Put the slices on the steps", "Enter".into()),
+            Item::Trim => ("Cut the rest away", "Enter".into()),
+            Item::Remove => ("Remove this recording", "Enter".into()),
+        };
+        p.text(a.x0 + 7, a.y0 + 7, Small, ink, name);
+        p.right(a.x1 - 7, a.y0 + 7, Bold, ink, &value);
+    }
+    if let Some(m) = s.making {
+        making(p, &m);
+    }
+}
+
+fn seconds(samples: usize) -> String { format!("{}.{} s", samples / 8000, samples % 8000 / 800) }
+
+fn cuts_text(knob: u8, n: usize) -> String {
+    match (knob as usize + 10) / 20 {
+        0 => "off".into(),
+        5 => format!("at the hits: {n}"),
+        _ => n.to_string(),
+    }
+}
+
+fn way_text(knob: u8) -> &'static str {
+    match way(knob) {
+        Way::Once => "once",
+        Way::Held => "held",
+        Way::Loop => "loop",
+        Way::Back => "back",
+    }
+}
+
+fn making(p: &mut Picture, m: &Making) {
+    let title = match (m.from, m.waiting) {
+        (_, true) => "Waiting for a sound",
+        (crate::tape::From::Microphone, _) => "● Recording",
+        _ => "● Recording the pattern",
+    };
+    let a = question(p, title, "", "Enter: that's it   Backspace: forget it");
+    let bar = area(a.x0 + 16, a.y0 + 36, a.x1 - a.x0 - 32, 12);
+    p.frame(bar, 1, Dark);
+    let room = bar.x1 - bar.x0 - 4;
+    if m.waiting {
+        // How loud it is, as ears take it, up to where it starts.
+        let loud = crate::engine::meter(m.level * 8) as i32 * room / 255;
+        p.fill(area(bar.x0 + 2, bar.y0 + 2, loud, 8), Grey);
+        p.text(bar.x0, bar.y1 + 6, Small, Dark, "It starts by itself.");
+    } else {
+        p.fill(area(bar.x0 + 2, bar.y0 + 2, (m.len * room as usize / m.most.max(1)) as i32, 8), Dark);
+        p.text(bar.x0, bar.y1 + 6, Small, Dark, &format!("{} of {}", seconds(m.len), seconds(m.most)));
     }
 }
 
@@ -903,7 +1073,7 @@ fn help(p: &mut Picture) {
     p.fill(area(0, 0, w, HEAD), Dark);
     p.text(10, 10, Bold, Light, "All keys");
     p.right(w - 10, 10, Small, Light, "Any key: back");
-    let lines: [(&str, &str); 25] = [
+    let lines: [(&str, &str); 26] = [
         ("space", "Play and stop"),
         ("a to l", "Play notes, low row"),
         ("q to p", "Play notes, high row. Drums: loud"),
@@ -923,6 +1093,7 @@ fn help(p: &mut Picture) {
         ("", "Sound"),
         ("←→ ↑↓", "Choose a knob, turn it"),
         ("n m", "Turn it by one"),
+        ("F2", "Recordings: make, cut, spread out"),
         ("", "Mixer"),
         ("b v c", "Balance, only this, sound check"),
         ("", "Stage"),
@@ -939,7 +1110,7 @@ fn help(p: &mut Picture) {
         } else {
             p.text(14, y, Bold, Dark, key);
             p.text(84, y, Small, Dark, what);
-            y += 18;
+            y += 17;
         }
     }
 }

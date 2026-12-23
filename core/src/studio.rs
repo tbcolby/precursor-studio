@@ -1,7 +1,9 @@
 //! What the keys do. Knows nothing of sound or storage: it hands out
 //! [`Order`]s for the engine and [`Wish`]es for the app.
 
+use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use precursor_appkit_core::keys::Key;
@@ -9,8 +11,12 @@ use precursor_appkit_core::keys::Key;
 use crate::engine::{Engine, From, Look, Trick};
 use crate::feed::Report;
 use crate::kit;
+use crate::math::SEMITONE;
+use crate::screens::full_note;
 use crate::song::*;
 use crate::songs::{pattern_name, SONGS};
+use crate::tape::{self, Take, Tape};
+use crate::tapes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -22,6 +28,8 @@ pub enum Action {
 pub enum Page {
     Beat,
     Sound,
+    /// The recordings of the song.
+    Tapes,
     Song,
     Songs,
     Mixer,
@@ -51,6 +59,10 @@ enum Order {
     Balance,
     /// The sound check plays, or is over.
     Check(bool),
+    /// Record, this many samples at most.
+    Record(tape::From, usize),
+    /// The recording ends here, or was never wanted.
+    Recorded(bool),
 }
 
 /// For whoever keeps the songs.
@@ -77,6 +89,7 @@ pub enum Home {
 enum Part {
     Head(alloc::boxed::Box<Head>),
     Line(u8, u8, alloc::boxed::Box<Line>),
+    Tape(u8, Option<Arc<Tape>>),
 }
 
 /// Pieces that changed together, and what the person was turning.
@@ -87,11 +100,15 @@ struct Change {
 
 /// Room for about 40 KB of the past.
 const PAST: usize = 220;
+/// Samples of old recordings the past may hold on to.
+const PAST_TAPE: usize = 24_000;
 
 #[derive(Default)]
 struct Past {
     back: Vec<Change>,
     forward: Vec<Change>,
+    /// The oldest changes had to go.
+    cut: bool,
 }
 
 /// The places on the sound page: a ready-made sound, the machine, sixteen knobs.
@@ -109,6 +126,46 @@ pub const WHOLE: [&str; 4] = ["Loud", "Low", "High", "Volume"];
 /// How loud each track is when a mix sounds right, as [`Engine::loud_was`] counts,
 /// taken from the songs that come with it. Only the distances matter.
 const RIGHT: [i32; TRACKS] = [2892, 3062, 2892, 2807, 2807, 3019, 2849, 2934];
+
+/// The lines of the recordings page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Which,
+    From,
+    Long,
+    Slices,
+    Way,
+    Microphone,
+    Pattern,
+    Ready,
+    Spread,
+    Trim,
+    Remove,
+}
+
+pub const ITEMS: [Item; 11] = [
+    Item::Which,
+    Item::From,
+    Item::Long,
+    Item::Slices,
+    Item::Way,
+    Item::Microphone,
+    Item::Pattern,
+    Item::Ready,
+    Item::Spread,
+    Item::Trim,
+    Item::Remove,
+];
+
+/// A recording being made, as the screen shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Making {
+    pub from: tape::From,
+    pub waiting: bool,
+    pub level: i32,
+    pub len: usize,
+    pub most: usize,
+}
 
 pub struct Studio {
     pub song: Song,
@@ -150,6 +207,17 @@ pub struct Studio {
     /// On the mixer: a track, or [`WHOLE`] of the mix.
     pub fader: usize,
     pub volume: u8,
+    /// On the recordings page: the line, the recording, and the ready-made one offered.
+    pub item: usize,
+    pub reel: usize,
+    pub ready: usize,
+    pub making: Option<Making>,
+    /// Made, but not looked at yet.
+    made: Option<Take>,
+    /// There is a microphone to listen to.
+    pub microphone: bool,
+    pub reel_shape: Vec<(i8, i8)>,
+    shown_reel: u32,
     pub report: Option<Report>,
     pub checking: bool,
     pub sweep: i32,
@@ -188,6 +256,8 @@ pub struct Studio {
 /// How many parts of the whole note, and samples in each: 0.8 seconds.
 const SHAPE: (usize, usize) = (200, 32);
 const CLOSE: usize = 110;
+/// Columns of the picture of a recording.
+pub const REEL: usize = 304;
 
 /// The two rows of letters.
 pub const LOWER: &str = "asdfghjkl";
@@ -233,6 +303,14 @@ impl Studio {
             fader: 0,
             volume: 90,
             squeeze: 0,
+            item: 0,
+            reel: 0,
+            ready: 1,
+            making: None,
+            made: None,
+            microphone: false,
+            reel_shape: Vec::new(),
+            shown_reel: 0,
             report: None,
             checking: false,
             sweep: 0,
@@ -341,6 +419,20 @@ impl Studio {
                     e.mutes = 0;
                     e.play(From::Row(0));
                 }
+                Order::Record(from, most) => {
+                    // The bar and its recording begin with the same sample.
+                    e.take = None;
+                    if from == tape::From::Studio { e.play(From::Pattern(self.pattern)) } else { e.stop() }
+                    e.take = Some(Take::new(from, most));
+                }
+                Order::Recorded(keep) => {
+                    let take = e.take.take();
+                    self.making = None;
+                    if keep {
+                        self.made = take;
+                    }
+                    e.stop();
+                }
                 Order::Check(false) => {
                     e.stop();
                     e.sync(&self.song);
@@ -378,6 +470,19 @@ impl Studio {
     /// See how far it is. `late` samples are still waiting to be heard.
     pub fn watch(&mut self, e: &mut Engine, late: usize) {
         self.look = e.look(late);
+        if e.take.as_ref().is_some_and(Take::done) {
+            (self.made, self.making) = (e.take.take(), None);
+            e.stop();
+        }
+        self.making = e.take.as_ref().map(|t| Making { from: t.from, waiting: t.waiting(), level: t.level(), len: t.len(), most: t.most() });
+        let mark = self.song.head.tapes[self.reel];
+        if self.page == Page::Tapes && self.shown_reel != mark {
+            self.shown_reel = mark;
+            self.reel_shape.clear();
+            if let Some(t) = &self.song.tapes[self.reel] {
+                self.reel_shape.extend(t.outline(REEL).map(|(a, b)| ((a >> 8) as i8, (b >> 8) as i8)));
+            }
+        }
         if !e.playing() {
             self.look.playing = false;
         }
@@ -437,11 +542,28 @@ impl Studio {
         let same = turning.is_some() && self.past.back.last().is_some_and(|c| c.turning == turning);
         if !same {
             self.past.back.push(Change { parts, turning });
-            while self.past.back.iter().map(|c| c.parts.len()).sum::<usize>() > PAST {
+            while self.past.back.iter().map(|c| c.parts.len()).sum::<usize>() > PAST || self.past.back.len() > 1 && self.past_tape() > PAST_TAPE {
                 self.past.back.remove(0);
+                self.past.cut = true;
             }
         }
         self.after_change();
+    }
+
+    /// Samples in recordings that only the past still knows.
+    fn past_tape(&self) -> usize {
+        let parts = self.past.back.iter().chain(&self.past.forward).flat_map(|c| &c.parts);
+        let mut seen: Vec<*const Tape> = self.song.tapes.iter().flatten().map(Arc::as_ptr).collect();
+        let mut all = 0;
+        for p in parts {
+            if let Part::Tape(_, Some(t)) = p {
+                if !seen.contains(&Arc::as_ptr(t)) {
+                    seen.push(Arc::as_ptr(t));
+                    all += t.len();
+                }
+            }
+        }
+        all
     }
 
     fn after_change(&mut self) {
@@ -461,18 +583,29 @@ impl Studio {
                 parts.push(Part::Line(i as u8, t as u8, alloc::boxed::Box::new(old.tracks[t])));
             }
         }
+        for i in 0..TAPES {
+            if self.song.head.tapes[i] != self.before.head.tapes[i] {
+                parts.push(Part::Tape(i as u8, self.before.tapes[i].clone()));
+            }
+        }
         parts
     }
 
     fn travel(&mut self, back: bool) {
         let from = if back { self.past.back.pop() } else { self.past.forward.pop() };
         let Some(change) = from else {
-            self.say = if back { "Nothing left to undo." } else { "Nothing to do again." }.into();
+            self.say = match back {
+                true if self.past.cut => "Nothing left to undo. What came before is forgotten.",
+                true => "Nothing left to undo.",
+                false => "Nothing to do again.",
+            }
+            .into();
             return;
         };
         for p in change.parts {
             match p {
                 Part::Head(h) => self.song.head = *h,
+                Part::Tape(i, tape) => self.song.tapes[i as usize] = tape,
                 Part::Line(p, t, line) => {
                     self.song.patterns[p as usize].tracks[t as usize] = *line;
                     // Look at what changed.
@@ -511,9 +644,18 @@ impl Studio {
 
     // ---- The piano ----
 
+    /// Into how many slices the track's recording is cut, 1 if it isn't or has none.
+    pub fn pieces(&self) -> usize { self.song.pieces(&self.patch_here()) }
+
     /// The note a letter plays on this track, and on which drum.
     pub fn letter(&self, c: char) -> Option<(usize, u8)> {
         let c = c.to_ascii_lowercase();
+        // A recording in pieces: a piece to a key, along both rows.
+        let pieces = self.pieces();
+        if pieces > 1 {
+            let at = LOWER.find(c).or_else(|| UPPER.find(c).map(|i| i + LOWER.len()))?;
+            return (at < pieces).then_some((self.track, 60 + at as u8));
+        }
         if self.track < DRUMS {
             let at = LOWER.find(c).or_else(|| UPPER.find(c)).filter(|i| *i < DRUMS)?;
             return Some((at, if at == self.track { self.last[at].note } else { 60 }));
@@ -588,6 +730,17 @@ impl Studio {
             }
             return Action::Stay;
         }
+        if self.making.is_some() {
+            match key {
+                Key::Enter | Key::Char(' ') => self.orders.push(Order::Recorded(true)),
+                Key::Backspace | Key::F(_) => {
+                    self.orders.push(Order::Recorded(false));
+                    self.say = "Nothing recorded.".into();
+                }
+                _ => {}
+            }
+            return Action::Stay;
+        }
         if self.page == Page::Help {
             self.page = self.help_from;
             return Action::Stay;
@@ -598,6 +751,13 @@ impl Studio {
                 self.page = Page::Mixer;
             }
             Key::F(1) => self.page = Page::Beat,
+            Key::F(2) if self.page == Page::Sound => {
+                self.page = Page::Tapes;
+                self.hold = false;
+                if let Machine::Tape(i) = self.song.head.patches[self.track].machine {
+                    self.reel = i as usize;
+                }
+            }
             Key::F(2) => self.page = Page::Sound,
             Key::F(3) if self.page == Page::Song => {
                 self.page = Page::Songs;
@@ -644,6 +804,7 @@ impl Studio {
             _ => match self.page {
                 Page::Beat => self.beat_key(key),
                 Page::Sound => self.sound_key(key),
+                Page::Tapes => self.tapes_key(key),
                 Page::Song => self.song_key(key),
                 Page::Songs => self.songs_key(key),
                 Page::Mixer => self.mixer_key(key),
@@ -796,8 +957,10 @@ impl Studio {
             return;
         }
         let (h, detail, drum) = (self.song.head, self.detail, self.track < DRUMS);
+        let pieces = self.pieces();
         let s = self.here_mut();
         match detail {
+            0 if pieces > 1 => s.note = 60 + round((s.note as i32 - 60).rem_euclid(pieces as i32) as usize, by, pieces) as u8,
             0 if far => s.note = turned(s.note, 12 * by, LOW, HIGH),
             0 if drum => s.note = turned(s.note, by, LOW, HIGH),
             0 => s.note = next_note(s.note, by, h.root, h.scale),
@@ -859,13 +1022,29 @@ impl Studio {
             }
             1 => {
                 let p = &mut self.song.head.patches[track];
-                let at = Machine::ALL.iter().position(|m| *m == p.machine).unwrap_or(0);
-                p.machine = Machine::ALL[round(at, by.signum(), Machine::ALL.len())];
+                // The five, then the recordings there are.
+                let reels = (0..TAPES).filter(|i| self.song.head.tapes[*i] != 0).map(|i| Machine::Tape(i as u8));
+                let all: Vec<Machine> = Machine::ALL.into_iter().chain(reels).collect();
+                let at = all.iter().position(|m| *m == p.machine).unwrap_or(0);
+                p.machine = all[round(at, by.signum(), all.len())];
+                if let Machine::Tape(i) = p.machine {
+                    p.knobs = kit::tape(i, 0, 0).knobs;
+                }
                 self.hold = false;
             }
             place => {
                 let knob = place - 2;
-                let value = turned(self.patch_here().knobs[knob], if knob == knob::KIND { by.signum() * 50 } else { by }, 0, 100);
+                let value = turned(
+                    self.patch_here().knobs[knob],
+                    match (self.song.head.patches[track].machine, knob) {
+                        (_, knob::KIND) => by.signum() * 50,
+                        (Machine::Tape(_), 2) => by.signum() * 20,
+                        (Machine::Tape(_), 3) => by.signum() * 33,
+                        _ => by,
+                    },
+                    0,
+                    100,
+                );
                 if !self.hold {
                     self.song.head.patches[track].knobs[knob] = value;
                 } else if !self.here_mut().hold(knob, value) {
@@ -880,6 +1059,226 @@ impl Studio {
             let s = self.last[track];
             self.orders.push(Order::Note { track: track as u8, note: s.note, loud: s.loud, chord: s.chord });
         }
+    }
+
+    // ---- Recordings ----
+
+    /// The recording on the page, if there is one.
+    pub fn reel(&self) -> Option<&Arc<Tape>> { self.song.tapes[self.reel].as_ref() }
+
+    /// How the track plays the recording on the page: as it is, or as it would.
+    pub fn reel_patch(&self) -> Patch {
+        let p = self.song.head.patches[self.track];
+        if p.machine == Machine::Tape(self.reel as u8) { p } else { kit::tape(self.reel as u8, 0, 0) }
+    }
+
+    /// Put a recording on the reel, and let the track play it.
+    fn thread(&mut self, tape: Tape, slices: u8, way: u8) {
+        self.song.set_tape(self.reel, Some(Arc::new(tape)));
+        self.song.head.patches[self.track] = kit::tape(self.reel as u8, slices, way);
+        self.last[self.track].note = 60;
+        self.shown_sound = None;
+        self.commit(None);
+    }
+
+    /// Look at a recording that was just made. Takes a tenth of a second, so
+    /// nobody may hold the engine meanwhile. True if there was one.
+    pub fn develop(&mut self) -> bool {
+        let Some(take) = self.made.take() else { return false };
+        let bar = take.from == tape::From::Studio;
+        let name = if bar { format!("Pattern {}", Self::pattern_label(self.pattern)) } else { format!("Recording {}", self.reel + 1) };
+        match take.finish(&name) {
+            Some(t) => {
+                self.say = match (t.pitch, t.hits.len()) {
+                    (_, n) if n > 2 => format!("Got it: {n} hits, and cut there. A letter for each."),
+                    (Some(p), _) => {
+                        let note = full_note(((p + SEMITONE / 2) / SEMITONE) as u8);
+                        format!("Got it: {} {note}. Letters play it in tune.", if note.starts_with(['A', 'E', 'F']) { "an" } else { "a" })
+                    }
+                    _ => "Got it. Letters play it.".into(),
+                };
+                let slices = if t.hits.len() > 2 { 100 } else { 0 };
+                self.thread(t, slices, 0);
+            }
+            None => self.say = "Nothing was heard.".into(),
+        }
+        true
+    }
+
+    /// The app is left: no recording goes on.
+    pub fn forget_making(&mut self) {
+        if self.making.take().is_some() {
+            self.orders.push(Order::Recorded(false));
+        }
+    }
+
+    /// What somebody recorded is not written over while another place is empty.
+    /// A ready-made one may be: it can be had again.
+    fn spare_reel(&mut self) {
+        if self.reel().is_some_and(|t| !tapes::NAMES.contains(&t.name.as_str())) {
+            if let Some(i) = (0..TAPES).find(|i| self.song.head.tapes[*i] == 0) {
+                self.reel = i;
+            }
+        }
+    }
+
+    fn record(&mut self, from: tape::From) {
+        self.spare_reel();
+        let mut most = self.song.tape_room(self.reel);
+        if from == tape::From::Microphone && !self.microphone {
+            self.say = "No microphone here. Try a ready-made one.".into();
+            return;
+        }
+        if from == tape::From::Studio {
+            // One bar, to the sample.
+            let bar = 8000 * 60 * 4 / self.song.head.tempo as usize;
+            if self.song.patterns[self.pattern as usize].is_empty() {
+                self.say = "This pattern is empty.".into();
+                return;
+            }
+            if bar > most {
+                most = 0;
+            } else {
+                most = bar;
+            }
+        }
+        if most < 4000 {
+            self.say = "No room for that. Remove or trim another recording.".into();
+            return;
+        }
+        self.orders.push(Order::Record(from, most));
+        self.making = Some(Making { from, waiting: from == tape::From::Microphone, level: 0, len: 0, most });
+    }
+
+    fn tapes_key(&mut self, key: Key) {
+        let item = ITEMS[self.item];
+        let (by, far) = match key {
+            Key::Up => return self.item = round(self.item, -1, ITEMS.len()),
+            Key::Down => return self.item = round(self.item, 1, ITEMS.len()),
+            Key::Left => (-1, false),
+            Key::Right => (1, false),
+            Key::Enter => return self.act(item),
+            Key::Backspace => return self.act(Item::Remove),
+            Key::Char('c') => return self.toggle_write(),
+            _ => match Self::less_more(key) {
+                Some(x) => x,
+                None => return,
+            },
+        };
+        let knob = match item {
+            Item::Which => return self.reel = round(self.reel, by, TAPES),
+            Item::Ready => return self.ready = round(self.ready, by, tapes::NAMES.len()),
+            Item::From => 0,
+            Item::Long => 1,
+            Item::Slices => 2,
+            Item::Way => 3,
+            _ => return,
+        };
+        if self.reel().is_none() {
+            self.say = "Nothing on it yet. Try a ready-made one.".into();
+            return;
+        }
+        let mut p = self.reel_patch();
+        let k = &mut p.knobs[knob];
+        *k = match knob {
+            2 => turned((*k + 10) / 20, by, 0, 5) * 20,
+            3 => turned((*k + 16) / 33, by, 0, 3) * 33,
+            _ => turned(*k, by * if far { 10 } else { 1 }, 0, 100),
+        };
+        self.song.head.patches[self.track] = p;
+        self.commit(Some((140 + knob as u8, self.track as u8, self.reel as u8)));
+        if !self.look.playing {
+            self.orders.push(Order::Note { track: self.track as u8, note: 60, loud: 90, chord: 0 });
+        }
+    }
+
+    fn act(&mut self, item: Item) {
+        match item {
+            Item::Microphone => self.record(tape::From::Microphone),
+            Item::Pattern => self.record(tape::From::Studio),
+            Item::Ready => {
+                self.spare_reel();
+                let t = tapes::given(self.ready);
+                if t.len() > self.song.tape_room(self.reel) {
+                    self.say = "No room for that. Remove or trim another recording.".into();
+                    return;
+                }
+                self.say = tapes::ABOUT[self.ready].into();
+                let (slices, way) = tapes::SUITS[self.ready];
+                self.thread(t, slices, way);
+                if !self.look.playing {
+                    self.orders.push(Order::Note { track: self.track as u8, note: 60, loud: 90, chord: 0 });
+                }
+            }
+            Item::Which => self.item = if self.reel().is_some() { 1 } else { 7 },
+            Item::From | Item::Long | Item::Slices | Item::Way if self.reel().is_some() => {
+                self.orders.push(Order::Note { track: self.track as u8, note: 60, loud: 90, chord: 0 });
+            }
+            _ if self.reel().is_none() => self.say = "Nothing on it yet. Try a ready-made one.".into(),
+            Item::Spread => self.spread(),
+            Item::Trim => self.trim(),
+            Item::Remove => {
+                // Tracks that played it are silent now, and one undo brings it all back.
+                self.song.set_tape(self.reel, None);
+                self.say = "Removed. Comma brings it back.".into();
+                self.commit(None);
+            }
+            _ => {}
+        }
+    }
+
+    /// Put the pieces on the steps where they were in the recording.
+    fn spread(&mut self) {
+        let Some(t) = self.reel().cloned() else { return };
+        let mut p = self.reel_patch();
+        if crate::song::pieces(&t, &p.knobs) < 2 {
+            p.knobs[2] = 100;
+        }
+        let n = crate::song::pieces(&t, &p.knobs);
+        if n < 2 {
+            self.say = "One long sound: there is nothing to cut.".into();
+            return;
+        }
+        let (from, to) = crate::song::region(&t, &p.knobs);
+        // A recording of about a bar is meant to be one.
+        let bar = 8000 * 60 * 4 / self.song.head.tempo as usize;
+        let long = to - from;
+        let fits = long * 4 > bar * 3 && long * 3 < bar * 4;
+        let step = (if fits { long } else { bar } / STEPS).max(1);
+        let mut line = [Step::EMPTY; STEPS];
+        let mut put = 0;
+        for i in 0..n {
+            let at = (crate::song::piece(&t, &p.knobs, i).0 - from + step / 2) / step;
+            if at < STEPS && !line[at].on() {
+                line[at] = Step { note: 60 + i as u8, loud: 95, ..Step::EMPTY };
+                put += 1;
+            }
+        }
+        self.song.head.patches[self.track] = p;
+        self.song.patterns[self.pattern as usize].tracks[self.track] = line;
+        self.say = format!("{put} pieces on the steps of {}. Space plays them.", Self::pattern_label(self.pattern));
+        self.commit(None);
+    }
+
+    /// Keep what From and Long leave.
+    fn trim(&mut self) {
+        let Some(t) = self.reel().cloned() else { return };
+        let mut p = self.reel_patch();
+        let (from, to) = crate::song::region(&t, &p.knobs);
+        if to - from == t.len() {
+            self.say = "Set From and Long first.".into();
+            return;
+        }
+        if to - from < 400 {
+            self.say = "That would be too short.".into();
+            return;
+        }
+        let new = Tape::new(t.name.as_str(), t.data()[from..to].to_vec());
+        (p.knobs[0], p.knobs[1]) = (0, 100);
+        self.song.head.patches[self.track] = p;
+        self.song.set_tape(self.reel, Some(Arc::new(new)));
+        self.say = "The rest is gone. Comma brings it back.".into();
+        self.commit(None);
     }
 
     fn mixer_key(&mut self, key: Key) {

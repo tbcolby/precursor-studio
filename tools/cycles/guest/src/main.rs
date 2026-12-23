@@ -47,15 +47,19 @@ fn worst(machine: Machine) -> Song {
         line[0] = Step { note: 60, loud: 100, long: 64, chord: 4, roll: 4, ..Step::EMPTY };
         line[8] = line[0];
     }
+    if machine == Machine::Tape(0) {
+        s.set_tape(0, Some(alloc::sync::Arc::new(studio_core::tapes::given(4))));
+        s.head.patches.iter_mut().for_each(|p| p.knobs[..4].copy_from_slice(&[10, 90, 0, 66]));
+    }
     s
 }
 
 #[no_mangle]
 extern "C" fn run() -> ! {
-    for i in 0..SONGS.len() + Machine::ALL.len() {
+    for i in 0..SONGS.len() + Machine::ALL.len() + 1 {
         // safety: nothing from the last round is used again.
         unsafe { *HEAP_USE.0.get() = HEAP };
-        let song = if i < SONGS.len() { SONGS[i].song() } else { worst(Machine::ALL[i - SONGS.len()]) };
+        let song = if i < SONGS.len() { SONGS[i].song() } else { worst(Machine::ALL.get(i - SONGS.len()).copied().unwrap_or(Machine::Tape(0))) };
         tell(1, i as u32);
         let mut e = Engine::new(&song);
         tell(2, unsafe { *HEAP_USE.0.get() - HEAP } as u32);

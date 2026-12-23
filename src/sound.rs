@@ -106,6 +106,12 @@ fn fill(codec: &mut Codec, ring: &mut FrameRing, player: &Player, tt: &ticktimer
         player.set_late(feed.late());
         drop(feed);
         codec.swap_frames(ring).ok();
+        // What comes back is the microphone. It is only looked at while a
+        // recording waits for it.
+        while let Some(frame) = ring.dq_frame() {
+            if player.engine().listening() {
+                player.engine().hear(&frame.map(|s| (s >> 16) as i16));
+            }
+        }
     }
-    // What comes back in the ring is the microphone. Nobody wants that.
 }

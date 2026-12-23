@@ -15,6 +15,8 @@ pub mod font;
 pub mod picture;
 pub mod song;
 pub mod songs;
+pub mod tape;
+pub mod tapes;
 pub mod voice;
 #[cfg(feature = "screens")]
 pub mod desk;

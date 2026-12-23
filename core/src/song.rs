@@ -1,15 +1,19 @@
 //! A song: eight sounds, sixteen patterns of sixteen steps, and an order to
 //! play them in. Also how a song is written down and read back.
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::math::SEMITONE;
+use crate::tape::Tape;
 
 pub const TRACKS: usize = 8;
 pub const STEPS: usize = 16;
 pub const PATTERNS: usize = 16;
 pub const ROWS: usize = 48;
 pub const KNOBS: usize = 16;
+/// Recordings a song can have.
+pub const TAPES: usize = 4;
 /// Changes one step can carry for itself.
 pub const HELD: usize = 3;
 /// Tracks from here on play notes; the ones before are drums.
@@ -35,10 +39,21 @@ pub enum Machine {
     Fm,
     /// A plucked string.
     String,
+    /// One of the song's recordings.
+    Tape(u8),
 }
 
 impl Machine {
+    /// Those that need no recording.
     pub const ALL: [Machine; 5] = [Machine::Drum, Machine::Noise, Machine::Wave, Machine::Fm, Machine::String];
+
+    /// The number it is stored as.
+    fn code(self) -> u8 {
+        match self {
+            Machine::Tape(i) => Self::ALL.len() as u8 + i,
+            _ => Self::ALL.iter().position(|m| *m == self).unwrap_or(0) as u8,
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -47,6 +62,7 @@ impl Machine {
             Machine::Wave => "Wave",
             Machine::Fm => "Bell",
             Machine::String => "String",
+            Machine::Tape(i) => ["Tape 1", "Tape 2", "Tape 3", "Tape 4"][i as usize % TAPES],
         }
     }
 
@@ -58,6 +74,7 @@ impl Machine {
             Machine::Wave => ["Shape", "Wide", "Sub", "Air"],
             Machine::Fm => ["Ratio", "Depth", "Bite", "Rough"],
             Machine::String => ["Bright", "Ring", "Pick", "Breath"],
+            Machine::Tape(_) => ["From", "Long", "Slices", "Way"],
         }
     }
 }
@@ -160,6 +177,11 @@ pub const NAME: usize = 18;
 pub struct Name([u8; NAME]);
 
 impl Name {
+    pub fn bytes(&self) -> [u8; NAME] { self.0 }
+
+    /// Anything that can't be shown is left out.
+    pub fn from_bytes(b: [u8; NAME]) -> Self { Self::new(core::str::from_utf8(&b).unwrap_or("")) }
+
     /// The letters that can be shown, as many as fit.
     pub fn new(s: &str) -> Self {
         let mut n = [0; NAME];
@@ -199,6 +221,9 @@ pub struct Head {
     pub push: u8,
     pub low: u8,
     pub high: u8,
+    /// The [`Tape::mark`] of each recording, 0 for none. The recordings
+    /// themselves are stored apart: they are large and never change.
+    pub tapes: [u32; TAPES],
     pub patches: [Patch; TRACKS],
     pub rows: [Row; ROWS],
     pub row_count: u8,
@@ -209,6 +234,8 @@ pub struct Song {
     pub head: Head,
     /// Always [`PATTERNS`] of them.
     pub patterns: Vec<Pattern>,
+    /// The recordings named in `head.tapes`, as far as they were found.
+    pub tapes: [Option<Arc<Tape>>; TAPES],
 }
 
 pub const TEMPO: (u8, u8) = (50, 200);
@@ -277,6 +304,56 @@ pub fn degree(from: u8, degree: usize, root: u8, scale: u8) -> u8 {
     (from..=HIGH).filter(|n| in_scale(*n, root, scale)).nth(degree).unwrap_or(HIGH)
 }
 
+/// How a recording is played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// To its end, however short the note.
+    Once,
+    /// As long as the note.
+    Held,
+    /// Round and round, as long as the note.
+    Loop,
+    /// From the end to the start.
+    Back,
+}
+
+/// The Way knob has four places: 0, 33, 66 and 99.
+pub fn way(knob: u8) -> Way { [Way::Once, Way::Held, Way::Loop, Way::Back][(knob as usize + 16).min(131) / 33] }
+
+/// The Slices knob has six places, 20 apart. The last is "at every hit".
+pub const CUTS: [usize; 5] = [1, 2, 4, 8, 16];
+
+/// The part of a recording that From and Long leave.
+pub fn region(tape: &Tape, k: &[u8; KNOBS]) -> (usize, usize) {
+    let from = tape.len() * k[0].min(99) as usize / 100;
+    (from, from + ((tape.len() - from) * k[1].max(1) as usize / 100).max(1))
+}
+
+/// Hits further in than this start a new piece.
+const APART: usize = 200;
+
+pub fn pieces(tape: &Tape, k: &[u8; KNOBS]) -> usize {
+    match CUTS.get((k[2] as usize + 10) / 20) {
+        Some(n) => *n,
+        None => {
+            let (from, to) = region(tape, k);
+            1 + tape.hits.iter().filter(|h| (from + APART..to).contains(&(**h as usize))).count()
+        }
+    }
+}
+
+/// Where the `i`th piece begins and ends.
+pub fn piece(tape: &Tape, k: &[u8; KNOBS], i: usize) -> (usize, usize) {
+    let (from, to) = region(tape, k);
+    match CUTS.get((k[2] as usize + 10) / 20) {
+        Some(n) => (from + (to - from) * i / n, (from + (to - from) * (i + 1) / n).max(from + 1)),
+        None => {
+            let hit = |i: usize| tape.hits.iter().map(|h| *h as usize).filter(|h| (from + APART..to).contains(h)).nth(i);
+            (if i == 0 { from } else { hit(i - 1).unwrap_or(from) }, hit(i).unwrap_or(to))
+        }
+    }
+}
+
 impl Patch {
     pub const fn new(machine: Machine, knobs: [u8; KNOBS]) -> Self { Self { machine, knobs } }
 
@@ -314,11 +391,13 @@ impl Song {
                 push: 50,
                 low: 50,
                 high: 50,
+                tapes: [0; TAPES],
                 patches: crate::kit::START,
                 rows,
                 row_count: 1,
             },
             patterns: alloc::vec![Pattern::EMPTY; PATTERNS],
+            tapes: Default::default(),
         }
     }
 
@@ -353,6 +432,28 @@ impl Song {
     pub fn copy_from(&mut self, other: &Song) {
         self.head = other.head;
         self.patterns.copy_from_slice(&other.patterns);
+        self.tapes.clone_from(&other.tapes);
+    }
+
+    /// Put a recording in a place, or take it out.
+    pub fn set_tape(&mut self, i: usize, tape: Option<Arc<Tape>>) {
+        self.head.tapes[i] = tape.as_ref().map_or(0, |t| t.mark());
+        self.tapes[i] = tape;
+    }
+
+    /// The recording a sound plays, if it plays one.
+    pub fn tape_of(&self, p: &Patch) -> Option<&Arc<Tape>> {
+        let Machine::Tape(i) = p.machine else { return None };
+        self.tapes[i as usize % TAPES].as_ref()
+    }
+
+    /// Into how many pieces a sound's recording is cut. 1 if it isn't.
+    pub fn pieces(&self, p: &Patch) -> usize { self.tape_of(p).map_or(1, |t| pieces(t, &p.knobs)) }
+
+    /// Samples there is still room for, not counting what is at `i`.
+    pub fn tape_room(&self, i: usize) -> usize {
+        let used: usize = (0..TAPES).filter(|t| *t != i).filter_map(|t| self.tapes[t].as_ref()).map(|t| t.len()).sum();
+        crate::tape::ROOM.saturating_sub(used)
     }
 
     pub fn row(&self, i: usize) -> Row { self.head.rows[i.min(self.head.row_count.max(1) as usize - 1)] }
@@ -369,8 +470,8 @@ pub fn pitch(note: u8) -> i32 { note as i32 * SEMITONE }
 // ---- Written down ----
 
 /// Starts every saved song; the last byte is the version. 1 had no `push`,
-/// `low` and `high`.
-const MARK: [u8; 5] = *b"STUD\x02";
+/// `low` and `high`, 2 no recordings.
+const MARK: [u8; 5] = *b"STUD\x03";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -412,7 +513,7 @@ impl Song {
         out.extend(h.name.0);
         out.extend([h.tempo, h.swing, h.root, h.scale, h.duck, h.echo, h.again]);
         for p in &h.patches {
-            out.push(Machine::ALL.iter().position(|m| *m == p.machine).unwrap_or(0) as u8);
+            out.push(p.machine.code());
             out.extend(p.knobs);
         }
         out.push(h.row_count);
@@ -428,6 +529,7 @@ impl Song {
             }
         }
         out.extend([h.push, h.low, h.high]);
+        h.tapes.iter().for_each(|t| out.extend(t.to_le_bytes()));
         let s = sum(&out);
         out.extend(s.to_le_bytes());
         out
@@ -467,7 +569,9 @@ impl Song {
         h.echo = r.byte(0, ECHOES.len() as u8 - 1)?;
         h.again = r.byte(0, 100)?;
         for p in &mut h.patches {
-            p.machine = Machine::ALL[r.byte(0, Machine::ALL.len() as u8 - 1)? as usize];
+            let all = Machine::ALL.len() as u8;
+            let code = r.byte(0, all + TAPES as u8 - 1)?;
+            p.machine = if code < all { Machine::ALL[code as usize] } else { Machine::Tape(code - all) };
             for k in &mut p.knobs {
                 *k = r.byte(0, 100)?;
             }
@@ -505,6 +609,11 @@ impl Song {
             let h = &mut song.head;
             for k in [&mut h.push, &mut h.low, &mut h.high] {
                 *k = r.byte(0, 100)?;
+            }
+        }
+        if bytes[4] >= 3 {
+            for t in &mut song.head.tapes {
+                *t = u32::from_le_bytes([r.byte(0, 255)?, r.byte(0, 255)?, r.byte(0, 255)?, r.byte(0, 255)?]);
             }
         }
         if r.0.is_empty() { Ok(song) } else { Err(Trouble::Damaged) }

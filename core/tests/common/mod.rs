@@ -25,7 +25,7 @@ impl Lab {
         let mut out = vec![];
         while out.len() < len {
             let mut b = [0; BLOCK];
-            v.block(patch, &self.tables, &mut b);
+            v.block(patch, None, &self.tables, &mut b);
             out.extend(b);
         }
         out

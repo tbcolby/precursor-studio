@@ -45,6 +45,9 @@ pub const STAB: Patch = p(Wave, [33, 40, 0, 0], [58, 30, 74, 0], [0, 52, 0, 40],
 pub const CHOIR: Patch = p(Wave, [100, 50, 0, 6], [74, 0, 50, 0], [58, 70, 80, 68], [54, 52, 40, 88]);
 pub const FLUTE: Patch = p(String, [30, 20, 0, 60], [70, 0, 50, 0], [40, 60, 90, 44], [50, 30, 44, 86]);
 
+/// A recording, as it is.
+pub const fn tape(i: u8, slices: u8, way: u8) -> Patch { p(Tape(i), [0, 100, slices, way], [100, 0, 50, 0], [0, 60, 100, 30], [50, 30, 0, 84]) }
+
 /// What a new song starts with.
 pub const START: [Patch; TRACKS] = [KICK, SNARE, HAT, CLAP, BASS, SOFT_LEAD, PLUCK, KEYS];
 

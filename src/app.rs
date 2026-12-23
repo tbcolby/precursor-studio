@@ -103,6 +103,8 @@ impl App {
             e.quiet()
         };
         self.desk.studio.silent = self.player.silent();
+        // It comes with the codec; a page has neither.
+        self.desk.studio.microphone = self.sound.is_some() && !self.player.silent();
         self.desk.studio.report = Some(self.player.report());
         if let (Some(s), false) = (&self.sound, quiet) {
             s.wake();
@@ -135,6 +137,7 @@ impl App {
     /// The app is left: let the sound ring out, and save.
     pub fn on_background(&mut self) {
         self.desk.studio.end_check();
+        self.desk.studio.forget_making();
         self.desk.studio.conduct(&mut self.player.engine());
         self.player.engine().stop();
         self.desk.save();
