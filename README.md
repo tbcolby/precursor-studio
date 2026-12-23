@@ -2,7 +2,7 @@
 
 A music studio for [Precursor](https://precursor.dev) on the Xous OS: eight tracks, a grid you change while it plays, five ways to make a sound, and six songs to take apart. Every sound is worked out as it is needed, from whole numbers. There are no recordings in it.
 
-Status: host tests pass (`cd core && cargo test`). **The sound has never been heard on a real device.** The emulator has no sound either, so the part that feeds the audio chip is written from its source code and is untested. The music itself was checked by rendering it to files and measuring them.
+Status: builds against xous-core without warnings, clippy-clean, host tests pass (`cd core && cargo test`). It has not been run in an emulator yet. **The sound has never been heard on a real device.** An emulator has no sound either, so the part that feeds the audio chip is written from its source code and is untested. The music itself was checked by rendering it to files and measuring them.
 
 ## What it does
 
@@ -92,7 +92,7 @@ Builds inside a [xous-core](https://github.com/betrusted-io/xous-core) tree. Wit
 bin/integrate --xous-root ~/xous-core --grade precursor-studio
 ```
 
-Host tests alone: `cd core && cargo test`. All songs as sound files: `cargo run --release --example wav <folder>`. All screens as pictures: `cargo run --release --example shots <folder>`.
+Host tests alone: `cd core && cargo test`. In `core/`, all songs as sound files: `cargo run --release --example wav <folder>`. All screens as pictures: `cargo run --release --example shots <folder>`.
 
 ## Layout
 

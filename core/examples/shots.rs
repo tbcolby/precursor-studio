@@ -3,13 +3,21 @@ use precursor_appkit_core::keys::Key;
 use studio_core::engine::Engine;
 use studio_core::picture::Picture;
 use studio_core::screens::{self, DESIGNED_FOR as SIZE};
-use studio_core::studio::Studio;
+use studio_core::song::Song;
+use studio_core::songs::SONGS;
+use studio_core::studio::{Home, Studio, Wish};
 
-/// Keys as letters; `<` `>` `^` `v`-less arrows, `\n` Enter, `\x08` Backspace, `\x01`..`\x04` F1 to F4.
+/// Keys as letters; `<` `>` `^` `_` arrows, `\n` Enter, `\x08` Backspace, `\x01`..`\x04` F1 to F4.
 /// `~` lets a sixteenth of a second go by.
 fn main() {
     let to = std::env::args().nth(1).expect("a folder");
     for (name, keys) in [
+        // The five for the store page.
+        ("demo1", " ~~~~~~~~~~~~_>>\n>>>>\n~~~~~~~~~~"),
+        ("demo2", "5\x02>>>>>>____f~~~~h~~"),
+        ("demo3", "\x03\x03______\n5cafhkjhfd ~~~~~~~~~~~~~~"),
+        ("demo4", "5v^^^>>^^^ ~~~~~~~~~~"),
+        ("demo5", "0 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~7m~~~~~~"),
         ("beat", ""),
         ("beat_playing", " ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"),
         ("beat_bass", "5>>>>f"),
@@ -50,6 +58,12 @@ fn main() {
                 c => Key::Char(c),
             };
             s.on_key(key);
+            // What the desk would do, without a shelf.
+            match s.take_wish() {
+                Some(Wish::Given(i)) => s.open(SONGS[i].song(), Home::Given(i as u8)),
+                Some(Wish::New) => s.open(Song::blank("New song"), Home::New),
+                _ => {}
+            }
             s.conduct(&mut e);
             s.watch(&mut e, 0);
         }
