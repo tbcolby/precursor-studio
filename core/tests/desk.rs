@@ -176,7 +176,7 @@ fn random_keys() {
             assert!(Song::from_bytes(v).is_ok(), "{k}");
         }
     }
-    assert_eq!(seen.len(), 9, "{seen:?}");
+    assert_eq!(seen.len(), 10, "{seen:?}");
 }
 
 /// Back through everything, then forward through everything.
@@ -423,7 +423,7 @@ fn nothing_flashes() {
     let mut worst = (0, String::new());
     let mut pages = BTreeMap::new();
     for (n, song) in SONGS.iter().enumerate() {
-        for page in ["\x01", "0", "9", "\x03", "\x02"] {
+        for page in ["", "0", "9", "\x03", "\x02", "\x01", "8\x01"] {
             let mut b = Bench::new(&Drawer::default());
             b.desk.studio.page = Page::Songs;
             b.desk.studio.pick = n;
@@ -515,7 +515,7 @@ fn it_is_small_and_quick() {
     println!("most memory: {} KB, {} KB of it recordings; files {} KB", (PEAK.load(SeqCst) - files) / 1024, used / 1024, files / 1024);
     assert!(used > 40_000 && PEAK.load(SeqCst) - files < 340 * 1024, "{used} {}", PEAK.load(SeqCst));
 
-    for page in ["\x01", "0", "9", "\x03", "\x02"] {
+    for page in ["", "0", "9", "\x03", "\x02", "\x01"] {
         b.desk.studio.page = Page::Songs;
         b.desk.studio.pick = 1;
         b.keys("\n");
@@ -593,10 +593,11 @@ fn old_saves_open() {
         let old = ["0.1", "0.2", "0.3"].iter().any(|v| version.starts_with(v));
         assert_eq!(s.song.head.section_name(0).is_empty(), old, "{version}");
         assert_eq!((s.song.head.push, s.song.head.low, s.song.head.high), (50, 50, 50), "{version}");
+        assert_eq!((s.song.head.room, s.song.head.tape), (0, 0), "{version}");
         assert_eq!(s.song.patterns[3], given.patterns[3], "{version}");
         assert_eq!(Song::from_bytes(&s.song.to_bytes()).unwrap().head, s.song.head);
     }
-    assert!(versions >= 1);
+    assert!(versions >= 6);
 }
 
 /// Levels that somebody spoilt come out right again, and one key undoes it.

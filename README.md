@@ -7,6 +7,7 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 ## What it does
 
 - **Beat** (F1): 16 steps, eight tracks, 16 patterns. It opens with a beat already there. Space plays it, Enter puts a step in or takes it away, and the music doesn't stop for it.
+- **Ideas** (F1 twice): surprise me, for one track or the whole band, always in key. Or do it by hand: hits spread evenly round a circle, notes that follow the chords, and on the chord track the chords of your key on two rows of letters, with the ones that go well next marked.
 - **Two rows of letters are a piano.** If the song has a scale, only notes of that scale are on the keys. On the drum tracks they are drums, soft below and loud above. With `c` on, what you play is written into the pattern.
 - **Every step has its own note, loudness, length, number of hits, slide and, on the last track, chord.** `v` holds a step: the knobs then change that step and no other, up to three knobs a step.
 - **Sound** (F2): sixteen knobs and nine machines. Drum, Skin, Noise, Wave, Organ, Voice, Bell, String and Guitar. The Voice sings vowels, a different one on every step if you like, and its mouth moves. The wave is drawn as you turn. 42 ready-made sounds to start from.
@@ -25,7 +26,7 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 | Where | Key | Action |
 |---|---|---|
 | Everywhere | Space | Play or stop. A pattern on Beat and Sound, the song on Song and Stage |
-| | F1 F2 F3 | Beat, Sound, Song. F2 again: recordings. F3 again: all songs |
+| | F1 F2 F3 | Beat, Sound, Song. Again: ideas, recordings, all songs |
 | | F4 | Back to Beat; from there, leave |
 | | `a` to `l`, `q` to `p` | Play. With Shift: loud |
 | | `z` `x` | Octave down, up |
@@ -41,6 +42,10 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 | | `v` | Hold this step and go to its knobs |
 | | `C` `V` | Copy and paste a track, or a pattern from the row of patterns |
 | | `B` | Mark steps; arrows stretch it. Twice: the whole pattern. Then `C`, `n` `m`, Backspace |
+| Ideas | Enter, `b` | Surprise me: this track, the whole band |
+| | ↑ ↓, ← → or `n` `m` | Choose a line, turn it |
+| | Backspace | The track as it was |
+| | on the chord track | `a` to `j` and `q` to `u`: chords. ← → which place, ↑ ↓ how they are played, Backspace: empty it |
 | Sound | ← → | Choose a knob |
 | | ↑ ↓, `n` `m` | Turn it by five, by one |
 | | Enter | One row down |
@@ -70,8 +75,9 @@ On a computer, by the tests and by `tools/cycles`:
 - **No clicks**: starting, starting again and stopping never jump by more than the notes themselves do plus a thirtieth of full loudness.
 - **Always the same**: a song gives the same samples however many are asked for at once. Checksums of all seven are in `core/tests/checksums.txt`.
 - **Processor**: 1,550 to 2,020 cycles a sample on average for the first six songs, 3,390 for Paper boats. Every sound at its most expensive, eight at once, with room and tape: 5,600 for organs, the worst. The device has 12,500. This is a RISC-V program run in a counting simulator with guessed costs for memory and multiplication; cache misses are not counted, so the real number will be higher. Starting takes about 0.3 seconds by the same count.
-- **Memory**: at most 271 KB, after 3,000 random keys and with the recordings full.
+- **Memory**: at most 274 KB, after 3,000 random keys and with the recordings full.
 - **Recordings**: the pitch is found within 1 cent for steady tones from 75 to 820 Hz, and any recording plays any note within 1 cent.
+- **In key**: 600 surprises for every track, in every key and scale, had no note outside it. Every note of a tune that falls on a half bar belongs to the chord.
 - **Nothing flashes**: every page of every song played for 25 seconds, and no piece of the screen 42 dots wide turned dark and light more than three times in a second.
 
 ## Storage
@@ -127,6 +133,8 @@ core/src/songs.rs     the seven songs
 core/src/kit.rs       ready-made sounds
 core/src/studio.rs    what the keys do, undo
 core/src/studio/arrange.rs  marking, copying, pasting, the song page
+core/src/ideas.rs      chords that fit, even rhythms, surprises
+core/src/studio/ideas.rs  the page for them
 core/src/desk.rs      opening and saving songs
 core/src/screens.rs   every screen
 core/src/picture.rs   drawing, and what changed since the last picture

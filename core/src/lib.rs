@@ -10,6 +10,7 @@ extern crate alloc;
 pub mod math;
 pub mod engine;
 pub mod feed;
+pub mod ideas;
 pub mod kit;
 pub mod font;
 pub mod picture;

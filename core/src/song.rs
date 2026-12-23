@@ -352,7 +352,7 @@ pub const SCALES: [(&str, u16); 8] = [
 ];
 
 /// Chords as semitones above the lowest note.
-pub const CHORDS_ABOVE: [&[u8]; 14] = [
+pub const CHORDS_ABOVE: [&[u8]; 18] = [
     &[0],
     &[0, 4, 7],
     &[0, 3, 7],
@@ -368,9 +368,13 @@ pub const CHORDS_ABOVE: [&[u8]; 14] = [
     &[0, 3, 8],
     &[0, 5, 9],
     &[0, 5, 8],
+    &[0, 3, 6],
+    &[0, 4, 8],
+    &[0, 3, 6, 9],
+    &[0, 2, 7],
 ];
-pub const CHORD_NAMES: [&str; 14] =
-    ["one note", "major", "minor", "major 7", "minor 7", "7", "major 9", "minor 9", "sus 4", "power", "half dim", "major /3", "major /5", "minor /5"];
+pub const CHORD_NAMES: [&str; 18] =
+    ["one note", "major", "minor", "major 7", "minor 7", "7", "major 9", "minor 9", "sus 4", "power", "half dim", "major /3", "major /5", "minor /5", "dim", "aug", "dim 7", "sus 2"];
 
 const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
@@ -570,7 +574,7 @@ pub fn pitch(note: u8) -> i32 { note as i32 * SEMITONE }
 /// Starts every saved song; the last byte is the version. 1 had no `push`,
 /// `low` and `high`, 2 no recordings, 3 no sections,
 /// 4 no room, no tape and four machines fewer.
-const MARK: [u8; 5] = *b"STUD\x05";
+const MARK: [u8; 5] = *b"STUD\x06";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -587,7 +591,7 @@ fn sum(bytes: &[u8]) -> u32 {
 
 fn write_step(out: &mut Vec<u8>, at: usize, s: &Step) {
     let held = s.held.iter().filter(|h| **h != FREE).count() as u8;
-    out.extend([at as u8 | held << 4 | (s.slide as u8) << 6, s.note, s.loud, s.long, s.chord | (s.roll - 1) << 4]);
+    out.extend([at as u8 | held << 4 | (s.slide as u8) << 6, s.note, s.loud, s.long, s.chord & 15 | (s.roll - 1) << 4 | s.chord >> 4 << 6]);
     for h in s.held.iter().filter(|h| **h != FREE) {
         out.extend([h.0, h.1]);
     }
@@ -690,9 +694,9 @@ impl Song {
                 for _ in 0..r.byte(0, STEPS as u8)? {
                     let first = r.byte(0, 127)?;
                     let mut s = Step { note: r.byte(LOW, HIGH)?, loud: r.byte(0, 100)?, long: r.byte(1, 64)?, ..Step::EMPTY };
-                    let packed = r.byte(0, 63)?;
-                    s.chord = packed & 15;
-                    s.roll = (packed >> 4) + 1;
+                    let packed = r.byte(0, 127)?;
+                    s.chord = packed & 15 | (packed >> 6) << 4;
+                    s.roll = (packed >> 4 & 3) + 1;
                     s.slide = first >> 6 & 1 == 1;
                     if s.chord as usize >= CHORD_NAMES.len() {
                         return Err(Trouble::Damaged);

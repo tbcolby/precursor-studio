@@ -1,5 +1,16 @@
 # Changes
 
+## 0.6.0: Help with the tune
+
+- **Ideas**, a new page: F1 again on Beat. Nothing on it can be out of key.
+- **Surprise me** (Enter): chords that go somewhere and come home, a bass that listens to the kick, a tune that asks and answers, a beat with a fill at the end. For the track you are on, four bars at a time. `b` does all eight tracks at once: a new song in one key. Don't like it? Again, or a comma, and it never was.
+- **Chords that fit**: on the chord track the letters are the chords of your key, three notes on the low row and four on the high one. The ones that go well after the last chord have a thick edge. Hold them, or play them on the beat, off the beat, three-three-two, or running.
+- **Rhythms spread evenly**: say how many hits over how many steps, and see them on a circle. Three over eight, five over sixteen: half the world's dances are in there.
+- **Notes that follow the chords**: roots, up, down, up and down, skipping, over one to three octaves. Change it while it plays.
+- The four bars go round while you work on them.
+- Four more chords: dim, aug, dim 7, sus 2. The list of keys now has two pages.
+- Songs saved by this version can't be opened by an older one. It says so and leaves them alone.
+
 ## 0.5.0: New machines
 
 - **A voice that sings vowels.** oo, oh, ah, eh, ee and everything between, from a small child to a giant. "Before" is the vowel it comes from, so it can say "wah" or "yeah". Hold a step with `v` and give it a vowel of its own, and it sings words. The mouth on the Sound page moves with it.

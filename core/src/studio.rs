@@ -21,6 +21,8 @@ use crate::tapes;
 mod arrange;
 use arrange::Clip;
 pub use arrange::{Block, ASKS};
+mod ideas;
+pub use ideas::{Ask, Ideas};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -31,6 +33,8 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Beat,
+    /// Help with the tune.
+    Ideas,
     Sound,
     /// The recordings of the song.
     Tapes,
@@ -248,6 +252,9 @@ pub struct Studio {
     pub checking: bool,
     pub sweep: i32,
     pub help_from: Page,
+    /// The second page of the help.
+    pub help_more: bool,
+    pub ideas: Ideas,
     /// Said once, until the next key.
     pub say: String,
     orders: Vec<Order>,
@@ -345,6 +352,8 @@ impl Studio {
             checking: false,
             sweep: 0,
             help_from: Page::Beat,
+            help_more: false,
+            ideas: Ideas::new(),
             say: String::new(),
             orders: alloc::vec![Order::Volume(90)],
             wish: None,
@@ -555,6 +564,10 @@ impl Studio {
                 self.hops[t] = 4;
                 self.hop_side[t] ^= true;
             }
+        }
+        if e.playing() && !self.look.song && self.goes_round() && e.queued().is_none() {
+            let now = e.look(0).pattern;
+            e.queue(crate::ideas::first_bar(now) as u8 + (now + 1) % crate::ideas::BARS as u8);
         }
         self.queued = e.queued();
         self.tricks = e.tricks();
@@ -793,6 +806,11 @@ impl Studio {
         if self.page != page || self.page == Page::Beat && self.pattern != pattern {
             self.mark = None;
         }
+        if page == Page::Ideas && self.page != page && self.look.playing && !self.look.song {
+            // Back to one pattern, round and round.
+            self.orders.push(Order::Queue(self.pattern));
+        }
+        self.tune_in();
         action
     }
 
@@ -822,7 +840,11 @@ impl Studio {
             return Action::Stay;
         }
         if self.page == Page::Help {
-            self.page = self.help_from;
+            if key == Key::Char('?') && !self.help_more {
+                self.help_more = true;
+            } else {
+                self.page = self.help_from;
+            }
             return Action::Stay;
         }
         match key {
@@ -830,6 +852,7 @@ impl Studio {
                 self.end_check();
                 self.page = Page::Mixer;
             }
+            Key::F(1) if self.page == Page::Beat => self.page = Page::Ideas,
             Key::F(1) => self.page = Page::Beat,
             Key::F(2) if self.page == Page::Sound => {
                 self.page = Page::Tapes;
@@ -862,7 +885,7 @@ impl Studio {
             }
             _ if self.page == Page::Check => {}
             Key::Char(' ') => self.start_stop(),
-            Key::Char('?') => (self.help_from, self.page) = (self.page, Page::Help),
+            Key::Char('?') => (self.help_from, self.page, self.help_more) = (self.page, Page::Help, false),
             Key::Char('9') => {
                 self.fader = self.track;
                 self.page = if self.page == Page::Mixer { Page::Beat } else { Page::Mixer };
@@ -883,10 +906,13 @@ impl Studio {
             Key::Char(c @ ('z' | 'x' | 'Z' | 'X')) if self.page != Page::Stage => {
                 let o = &mut self.octaves[self.track];
                 *o = turned(*o, if c.eq_ignore_ascii_case(&'x') { 1 } else { -1 }, 1, 6);
+                self.idea_moved();
             }
+            Key::Char(c) if self.place_chord(c) => {}
             Key::Char(c) if LOWER.contains(c.to_ascii_lowercase()) || UPPER.contains(c.to_ascii_lowercase()) => self.strike(c),
             _ => match self.page {
                 Page::Beat => self.beat_key(key),
+                Page::Ideas => self.ideas_key(key),
                 Page::Sound => self.sound_key(key),
                 Page::Tapes => self.tapes_key(key),
                 Page::Song => self.song_key(key),
@@ -906,6 +932,7 @@ impl Studio {
             Order::Play(match self.page {
                 Page::Song if self.setting.is_none() => From::Row(self.row as u8),
                 Page::Song | Page::Stage | Page::Songs => From::Row(0),
+                Page::Ideas if self.goes_round() => From::Pattern(crate::ideas::first_bar(self.pattern) as u8),
                 _ => From::Pattern(self.pattern),
             })
         });

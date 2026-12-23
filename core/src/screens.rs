@@ -4,8 +4,10 @@
 
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use crate::engine::METER;
+use crate::ideas::*;
 use crate::math::{sin30, SHAPES};
 use crate::picture::{area, Area, Face, Ink, Picture};
 use crate::song::*;
@@ -27,6 +29,7 @@ pub fn draw(s: &Studio, p: &mut Picture) {
     p.clear();
     match s.page {
         Page::Beat => beat(s, p),
+        Page::Ideas => ideas(s, p),
         Page::Sound => sound(s, p),
         Page::Tapes => tapes(s, p),
         Page::Song => song(s, p),
@@ -34,7 +37,7 @@ pub fn draw(s: &Studio, p: &mut Picture) {
         Page::Mixer => mixer(s, p),
         Page::Stage => stage(s, p),
         Page::Check => check(s, p),
-        Page::Help => return help(p),
+        Page::Help => return help(s, p),
     }
     header(s, p);
     footer(s, p);
@@ -98,9 +101,10 @@ fn footer(s: &Studio, p: &mut Picture) {
     let back = if s.page == Page::Beat { "Leave" } else { "Back" };
     let mut before = false;
     let second = if matches!(s.page, Page::Sound | Page::Tapes) { "Tapes" } else { "Sound" };
+    let first = if matches!(s.page, Page::Beat | Page::Ideas) { "Ideas" } else { "Beat" };
     let third = if matches!(s.page, Page::Song | Page::Songs) { "Songs" } else { "Song" };
     for (i, (name, on)) in
-        [("Beat", s.page == Page::Beat), (second, matches!(s.page, Page::Sound | Page::Tapes)), (third, matches!(s.page, Page::Song | Page::Songs)), (back, false)]
+        [(first, matches!(s.page, Page::Beat | Page::Ideas)), (second, matches!(s.page, Page::Sound | Page::Tapes)), (third, matches!(s.page, Page::Song | Page::Songs)), (back, false)]
             .into_iter()
             .enumerate()
     {
@@ -124,6 +128,8 @@ fn footer(s: &Studio, p: &mut Picture) {
         Page::Beat if s.top => "Enter: into the pattern   C: copy   V: paste",
         Page::Beat if s.playing() => "Space: stop   Enter: step on or off   ?: all keys",
         Page::Beat => "Space: play   Enter: step on or off   ?: all keys",
+        Page::Ideas if s.track == CHORDS => "letters: a chord   ←→ place   ↑↓ how   ?: all keys",
+        Page::Ideas => "↑↓ choose   ←→ turn   Backspace: as it was",
         Page::Sound if s.hold => "↑↓ change this step only   v: let go",
         Page::Sound => "←→ choose   ↑↓ turn   v: this step   F2: recordings",
         Page::Tapes if s.reel().is_none() => "↑↓ choose   ←→ which   Enter: do it",
@@ -1226,12 +1232,204 @@ fn dancer(s: &Studio, p: &mut Picture, t: usize, x: i32, floor: i32) {
 
 // ---- Help ----
 
-fn help(p: &mut Picture) {
+// ---- Ideas ----
+
+/// A sine for drawing: `at` in sixteenths of the way round, from the top, clockwise.
+fn round_at(centre: (i32, i32), r: i32, at: usize) -> (i32, i32) {
+    let phase = |quarter: u32| (at as u32 * (1 << 28)).wrapping_add(quarter << 30);
+    let by = |phase| ((sin30(phase) >> 14) * r + (1 << 15)) >> 16;
+    (centre.0 + by(phase(0)), centre.1 - by(phase(1)))
+}
+
+fn ideas(s: &Studio, p: &mut Picture) {
+    let w = p.size().0;
+    let bar = s.idea_bar();
+    let first = first_bar(bar as u8);
+    p.text(10, HEAD + 12, Big, Dark, &format!("{} {}", s.track + 1, TRACK_NAMES[s.track]));
+    // Two things that surprise.
+    for (i, (key, name)) in [("Enter", "Surprise me"), ("b", "Surprise the band")].into_iter().enumerate() {
+        let a = area(w - 198 + i as i32 * 84, HEAD + 7, 80 + i as i32 * 26, 32);
+        p.pill(a, Dark);
+        p.pill(a.inside(1), Light);
+        p.text(a.x0 + 7, a.y0 + 5, Small, Dark, key);
+        p.text(a.x0 + 7, a.y0 + 17, if i == 0 { Bold } else { Small }, Dark, name);
+    }
+    let tall = if s.track == CHORDS { chord_board(s, p) } else { rhythm(s, p, bar) };
+    // The four bars, with their chords above.
+    let y = tall + 16;
+    let all = area(8, y, w - 16, (p.size().1 - FOOT - 26 - y).min(120));
+    let chords = slots(&s.song, bar as u8);
+    for (i, c) in chords.iter().enumerate() {
+        if let Some((note, chord)) = c.filter(|_| i % 2 == 0 || *c != chords[i - 1]) {
+            p.text(all.x0 + 3 + i as i32 * 40, y - 13, Small, Dark, &chord_name(note, chord));
+        }
+    }
+    p.pill(all, Dark);
+    let lines: [&Line; BARS] = core::array::from_fn(|i| &s.song.patterns[first + i].tracks[s.track]);
+    let notes = || lines.iter().flat_map(|l| l.iter()).filter(|s| s.on());
+    let (low, high) = notes().fold((HIGH, LOW), |(a, b), s| {
+        let top = CHORDS_ABOVE[s.chord as usize % CHORDS_ABOVE.len()].iter().max().copied().unwrap_or(0);
+        (a.min(s.note), b.max(s.note + top))
+    });
+    let (low, span) = (low as i32, (high as i32 - low as i32).max(7));
+    let h = all.y1 - all.y0 - 24;
+    for (b, line) in lines.iter().enumerate() {
+        let x0 = all.x0 + b as i32 * 80;
+        if b > 0 {
+            for y in (all.y0 + 4..all.y1 - 4).step_by(4) {
+                p.dot(x0, y, Light);
+            }
+        }
+        if s.playing() && b == bar % BARS {
+            p.fill(area(x0 + 4 + s.look.step as i32 * 9 / 2, all.y1 - 5, 5, 2), Light);
+        }
+        for (i, n) in line.iter().enumerate().filter(|n| n.1.on()) {
+            let x = x0 + 4 + i as i32 * 9 / 2;
+            if s.track < DRUMS {
+                let tall = 4 + n.loud as i32 * h / 110;
+                p.fill(area(x, all.y1 - 10 - tall, 3, tall), Light);
+                continue;
+            }
+            let until = line[i + 1..].iter().position(Step::on).map_or(2 * STEPS, |k| 2 * (k + 1));
+            let long = (n.long as usize).min(until) as i32 * 9 / 4;
+            let right = (x + long - 1).max(x + 3).min(all.x1 - 4);
+            for a in CHORDS_ABOVE[n.chord as usize % CHORDS_ABOVE.len()] {
+                let y = all.y1 - 13 - (n.note as i32 + *a as i32 - low) * h / span;
+                p.fill(area(x, y, right - x, 3), Light);
+            }
+        }
+    }
+    if notes().next().is_none() {
+        p.middle(w / 2, (all.y0 + all.y1) / 2 - 4, Small, Light, "Nothing here yet.");
+    }
+}
+
+/// The circle of sixteen steps, and what can be turned. Gives back where it ends.
+fn rhythm(s: &Studio, p: &mut Picture, bar: usize) -> i32 {
+    let w = p.size().0;
+    let line = &s.song.patterns[bar].tracks[s.track];
+    let (centre, r) = ((83, HEAD + 134), 66);
+    let hits: Vec<usize> = (0..STEPS).filter(|i| line[*i].on()).collect();
+    for (k, i) in hits.iter().enumerate() {
+        let next = hits[(k + 1) % hits.len()];
+        let (a, b) = (round_at(centre, r, *i), round_at(centre, r, next));
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1)] {
+            p.line((a.0 + dx, a.1 + dy), (b.0 + dx, b.1 + dy), Dark);
+        }
+    }
+    let heard = (s.playing() && s.look.pattern as usize == bar).then_some(s.look.step as usize);
+    for i in 0..STEPS {
+        let (x, y) = round_at(centre, r, i);
+        let on = line[i].on();
+        if on {
+            let size = 5 + line[i].loud as i32 / 25;
+            p.disc(x, y, size + 2, Light);
+            p.disc(x, y, size, Dark);
+        } else {
+            p.disc(x, y, if i % 4 == 0 { 4 } else { 3 }, Light);
+            p.disc(x, y, if i % 4 == 0 { 2 } else { 1 }, Dark);
+        }
+        if heard == Some(i) {
+            let (x, y) = round_at(centre, r + 14, i);
+            p.disc(x, y, 3, Dark);
+        }
+    }
+    p.pill(area(centre.0 - 19, centre.1 - 12, 40, 26), Light);
+    p.middle(centre.0, centre.1 - 10, Big, Dark, &hits.len().to_string());
+    let idea = &s.ideas.idea;
+    let mut y = HEAD + 52;
+    for (i, ask) in s.asks().iter().enumerate() {
+        if *ask == Ask::Follow {
+            y += 8;
+        }
+        let a = area(176, y, w - 184, 19);
+        let on = s.ideas.line == i;
+        if on {
+            p.pill(a, Dark);
+        }
+        let ink = if on { Light } else { Dark };
+        let (name, value) = match ask {
+            Ask::Hits => ("Hits", idea.hits.to_string()),
+            Ask::OutOf => ("Out of", format!("{} steps", idea.out_of)),
+            Ask::Turn => ("Later by", if idea.turn == 1 { "1 step".into() } else { format!("{} steps", idea.turn) }),
+            Ask::Push => ("Loud", PUSHES[idea.push as usize % PUSHES.len()].into()),
+            Ask::Follow => ("Notes", FOLLOWS[idea.follow as usize % FOLLOWS.len()].into()),
+            Ask::Octaves => ("Octaves", idea.octaves.to_string()),
+            Ask::Long => ("Long", LONGS[idea.long as usize % LONGS.len()].into()),
+            Ask::Bars if s.ideas.four => {
+                let first = first_bar(bar as u8) as u8;
+                ("Bars", format!("{} to {}", Studio::pattern_label(first), Studio::pattern_label(first + 3)))
+            }
+            Ask::Bars => ("Bars", format!("only {}", Studio::pattern_label(s.pattern))),
+        };
+        p.text(a.x0 + 7, a.y0 + 6, Small, ink, name);
+        p.right(a.x1 - 7, a.y0 + 6, Bold, ink, &value);
+        y += 20;
+    }
+    HEAD + 234
+}
+
+/// Eight places, and the chords of the key on two rows of keys. Gives back where it ends.
+fn chord_board(s: &Studio, p: &mut Picture) -> i32 {
+    let h = &s.song.head;
+    let all = slots(&s.song, s.pattern);
+    let first = first_bar(s.pattern);
+    let heard = s.playing().then_some((s.look.pattern as usize, s.look.step as usize * 2 / STEPS));
+    for (i, c) in all.iter().enumerate() {
+        let a = area(8 + i as i32 * 40, HEAD + 60, 38, 34);
+        if i % 2 == 0 {
+            p.text(a.x0 + 2, a.y0 - 12, Small, Dark, &Studio::pattern_label((first + i / 2) as u8));
+        }
+        let on = s.ideas.slot == i;
+        if on || c.is_some() {
+            p.pill(a, Dark);
+            if !on {
+                p.pill(a.inside(1), Light);
+            }
+        }
+        let ink = if on { Light } else { Dark };
+        match c {
+            Some((n, c)) => {
+                let name = chord_name(*n, *c);
+                p.middle(a.x0 + 19, a.y0 + 12, if name.len() < 5 { Bold } else { Small }, ink, &name);
+            }
+            None => p.fill(area(a.x0 + 15, a.y0 + 16, 8, 1), ink),
+        }
+        if heard == Some((first + i / 2, i % 2)) {
+            p.fill(area(a.x0 + 2, a.y1 + 2, 34, 3), Dark);
+        }
+    }
+    let good = s.good_next();
+    let y = HEAD + 116;
+    p.text(8, y - 10, Small, Dark, "Chords that fit. The thick ones go well here.");
+    for (row, keys) in [UPPER, LOWER].into_iter().enumerate() {
+        for (d, c) in keys.chars().take(7).enumerate() {
+            let a = area(8 + d as i32 * 46, y + 4 + row as i32 * 42, 43, 38);
+            let Some((note, chord)) = s.chord_key(c) else { continue };
+            let down = s.struck == Some(c);
+            p.pill(a, Dark);
+            if !down {
+                p.pill(a.inside(if good.contains(&d) { 4 } else { 1 }), Light);
+            }
+            let ink = if down { Light } else { Dark };
+            let name = chord_name(note, chord);
+            p.middle(a.x0 + 21, a.y0 + 8, if name.len() < 5 { Bold } else { Small }, ink, &name);
+            p.middle(a.x0 + 21, a.y0 + 23, Small, ink, &c.to_string());
+        }
+    }
+    let y = y + 94;
+    let x = p.text(8, y, Small, Dark, "Played ");
+    p.text(x, y, Bold, Dark, HOWS[s.ideas.how % HOWS.len()]);
+    p.right(328, y, Small, Dark, &format!("{} {}", note_name(h.root), SCALES[h.scale as usize].0));
+    y + 14
+}
+
+fn help(s: &Studio, p: &mut Picture) {
     let w = p.size().0;
     p.fill(area(0, 0, w, HEAD), Dark);
     p.text(10, 10, Bold, Light, "All keys");
-    p.right(w - 10, 10, Small, Light, "Any key: back");
-    let lines: [(&str, &str); 31] = [
+    p.right(w - 10, 10, Small, Light, if s.help_more { "Any key: back" } else { "?: more   Any other key: back" });
+    let one: &[(&str, &str)] = &[
         ("space", "Play and stop"),
         ("a to l", "Play notes, low row"),
         ("q to p", "Play notes, high row. Drums: loud"),
@@ -1241,6 +1439,7 @@ fn help(p: &mut Picture) {
         ("0", "Stage"),
         ("!", "Silence this track"),
         (", .", "Undo, do it again"),
+        ("F4", "Back. From Beat: leave"),
         ("", "Beat"),
         ("Enter", "Put a step, or take it away"),
         ("c", "Write what you play"),
@@ -1249,6 +1448,15 @@ fn help(p: &mut Picture) {
         ("v", "Hold a step: knobs change only it"),
         ("C V", "Copy, paste a track or pattern"),
         ("B", "Mark steps. Twice: the pattern"),
+        ("", "Ideas: F1 on Beat"),
+        ("Enter", "Surprise me: this track, in key"),
+        ("b", "Surprise me: the whole band"),
+        ("↑↓ ←→", "Spread hits evenly, follow the chords"),
+        ("a to j", "Chord track: three notes of the key"),
+        ("q to u", "Chord track: four notes of the key"),
+        ("Backspace", "As it was. Chords: empty this place"),
+    ];
+    let two: &[(&str, &str)] = &[
         ("", "Song"),
         ("Enter", "Track in or out. On top: open it"),
         ("b", "Next thing about a part"),
@@ -1262,14 +1470,13 @@ fn help(p: &mut Picture) {
         ("", "Stage"),
         ("b n m", "Drums out, stutter, into the echo"),
         ("↑↓", "Sweep the whole mix"),
-        ("F4", "Back. From Beat: leave"),
     ];
     let mut y = HEAD + 12;
-    for (key, what) in lines {
+    for (key, what) in if s.help_more { two } else { one } {
         if key.is_empty() {
-            p.text(10, y + 4, Bold, Dark, what);
-            p.fill(area(56, y + 8, w - 66, 1), Dark);
-            y += 17;
+            let x = p.text(10, y + 6, Bold, Dark, what) + 8;
+            p.fill(area(x, y + 10, w - 10 - x, 1), Dark);
+            y += 21;
         } else {
             p.text(14, y, Bold, Dark, key);
             p.text(84, y, Small, Dark, what);
