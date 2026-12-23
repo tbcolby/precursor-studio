@@ -1,5 +1,15 @@
 # Changes
 
+## 0.7.0: Perform
+
+- **Play the arrangement live, and keep the take.** Everything you do on Stage is remembered, to within two milliseconds: who you silence, the tricks, the sweep, the scenes, and the notes you play on top. Stop, press `c`, and it stays with the song. `x` plays it again exactly: the same samples, not nearly the same.
+- **Scenes**: left and right choose the section that comes at the next bar. `v` stays in this one until you let go. The drop can wait for you.
+- **Fill** (`z`): the drums roll, louder and louder, and the next bar begins with a crash.
+- **Take over**: do something while a take plays, and from there on it is yours. Stop, and you can keep the new one.
+- A take holds 700 moves. When it is full it ends there and doesn't leave things out. Backspace throws it away, a comma brings it back.
+- If you change the song afterwards, the take plays the song as it is now, with the same moves at the same steps.
+- Uses at most 280 KB of memory.
+
 ## 0.6.0: Help with the tune
 
 - **Ideas**, a new page: F1 again on Beat. Nothing on it can be out of key.

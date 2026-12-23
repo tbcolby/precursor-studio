@@ -7,6 +7,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::math::SEMITONE;
+use crate::show::Show;
 use crate::tape::Tape;
 
 pub const TRACKS: usize = 8;
@@ -315,6 +316,12 @@ impl Head {
         (from, to)
     }
 
+    /// First and last part of what goes together on stage: a section, or one part
+    /// if there are no sections.
+    pub fn scene(&self, i: usize) -> (usize, usize) {
+        if self.rows[..self.row_count as usize].iter().any(|r| r.section > 0) { self.section(i) } else { (i, i) }
+    }
+
     /// "Verse 2", or nothing if it has no name. Counted only if there is more than one.
     pub fn section_name(&self, i: usize) -> String {
         let from = self.section(i).0;
@@ -332,6 +339,8 @@ pub struct Song {
     pub patterns: Vec<Shared>,
     /// The recordings named in `head.tapes`, as far as they were found.
     pub tapes: [Option<Arc<Tape>>; TAPES],
+    /// The take that was kept: the song as somebody played it.
+    pub show: Option<Arc<Show>>,
 }
 
 pub const TEMPO: (u8, u8) = (50, 200);
@@ -500,6 +509,7 @@ impl Song {
             },
             patterns: alloc::vec![Shared::new(Pattern::EMPTY); PATTERNS],
             tapes: Default::default(),
+            show: None,
         }
     }
 
@@ -535,6 +545,7 @@ impl Song {
         self.head = other.head;
         self.patterns.clone_from(&other.patterns);
         self.tapes.clone_from(&other.tapes);
+        self.show.clone_from(&other.show);
     }
 
     /// Put a recording in a place, or take it out.
@@ -573,8 +584,8 @@ pub fn pitch(note: u8) -> i32 { note as i32 * SEMITONE }
 
 /// Starts every saved song; the last byte is the version. 1 had no `push`,
 /// `low` and `high`, 2 no recordings, 3 no sections,
-/// 4 no room, no tape and four machines fewer.
-const MARK: [u8; 5] = *b"STUD\x06";
+/// 4 no room, no tape and four machines fewer, 5 four chords fewer, 6 no take.
+const MARK: [u8; 5] = *b"STUD\x07";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -597,10 +608,10 @@ fn write_step(out: &mut Vec<u8>, at: usize, s: &Step) {
     }
 }
 
-struct Reader<'a>(&'a [u8]);
+pub struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
-    fn byte(&mut self, low: u8, high: u8) -> Result<u8, Trouble> {
+    pub fn byte(&mut self, low: u8, high: u8) -> Result<u8, Trouble> {
         let (first, rest) = self.0.split_first().ok_or(Trouble::Damaged)?;
         self.0 = rest;
         if (low..=high).contains(first) { Ok(*first) } else { Err(Trouble::Damaged) }
@@ -635,6 +646,10 @@ impl Song {
         h.tapes.iter().for_each(|t| out.extend(t.to_le_bytes()));
         out.extend(h.rows[..h.row_count as usize].iter().map(|r| r.section));
         out.extend([h.room, h.tape]);
+        out.push(self.show.is_some() as u8);
+        if let Some(s) = &self.show {
+            s.to_bytes(&mut out);
+        }
         let s = sum(&out);
         out.extend(s.to_le_bytes());
         out
@@ -730,6 +745,9 @@ impl Song {
             for k in [&mut h.room, &mut h.tape] {
                 *k = r.byte(0, 100)?;
             }
+        }
+        if bytes[4] >= 7 && r.byte(0, 1)? == 1 {
+            song.show = Some(Arc::new(Show::read(r)?));
         }
         if r.0.is_empty() { Ok(song) } else { Err(Trouble::Damaged) }
     }

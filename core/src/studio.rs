@@ -13,6 +13,7 @@ use crate::feed::Report;
 use crate::kit;
 use crate::math::SEMITONE;
 use crate::screens::full_note;
+use crate::show::{Act, Show, TRICKS};
 use crate::song::*;
 use crate::songs::{pattern_name, SONGS};
 use crate::tape::{self, Take, Tape};
@@ -21,6 +22,7 @@ use crate::tapes;
 mod arrange;
 use arrange::Clip;
 pub use arrange::{Block, ASKS};
+mod stage;
 mod ideas;
 pub use ideas::{Ask, Ideas};
 
@@ -60,8 +62,12 @@ enum Order {
     /// Already played by hand: leave this step out once.
     Skip { track: u8, step: u8 },
     Mutes(u8),
-    Trick(Trick),
+    /// Done on stage.
+    Act(Act),
     Sweep(i32),
+    /// Play the take that was kept, or keep the one just made.
+    Perform,
+    Keep,
     Volume(u8),
     /// Even out the levels from what was heard.
     Balance,
@@ -104,6 +110,7 @@ enum Part {
     Tape(u8, Option<Arc<Tape>>),
     /// Who was silent. Not a part of the song.
     Mutes(u8),
+    Show(Option<Arc<Show>>),
 }
 
 /// Pieces that changed together, and what the person was turning.
@@ -264,7 +271,17 @@ pub struct Studio {
     pub scope: [i8; 256],
     pub scope_at: usize,
     pub queued: Option<u8>,
-    pub tricks: [bool; 3],
+    pub tricks: [bool; TRICKS],
+    /// On stage: the scene to begin with, the one that was chosen to come next,
+    /// and whether this one goes round.
+    pub start: u8,
+    pub going: Option<u8>,
+    pub staying: bool,
+    /// A take is being played again, and who was silent before it began.
+    pub performing: bool,
+    were_mutes: Option<u8>,
+    /// Steps and moves of the take that could be kept.
+    pub fresh: Option<(u16, usize)>,
     pub sounding: bool,
     /// There is no loudspeaker here.
     pub silent: bool,
@@ -361,7 +378,13 @@ impl Studio {
             scope: [0; 256],
             scope_at: 0,
             queued: None,
-            tricks: [false; 3],
+            tricks: [false; TRICKS],
+            start: 0,
+            going: None,
+            staying: false,
+            performing: false,
+            were_mutes: None,
+            fresh: None,
             sounding: false,
             silent: false,
             shape: Vec::new(),
@@ -396,6 +419,7 @@ impl Studio {
         }
         (self.track, self.step, self.top, self.row, self.setting, self.mark) = (0, 0, false, 0, None, None);
         (self.hold, self.write, self.mutes, self.were, self.sweep, self.only) = (false, false, 0, 0, 0, None);
+        (self.start, self.were_mutes) = (0, None);
         self.shown_sound = None;
     }
 
@@ -464,8 +488,10 @@ impl Studio {
                 Order::Queue(p) => e.queue(p),
                 Order::Note { track, note, loud, chord } => e.note(track as usize, note, loud, chord),
                 Order::Skip { track, step } => e.skip(track, step),
-                Order::Mutes(m) => e.mutes = m,
-                Order::Trick(t) => e.trick(t),
+                Order::Mutes(m) => e.act(Act::Mutes(m)),
+                Order::Act(a) => e.act(a),
+                Order::Perform => self.perform(e),
+                Order::Keep => self.keep_take(e),
                 Order::Sweep(to) => e.sweep(to),
                 Order::Volume(v) => e.set_volume(v),
                 Order::Balance => self.balance(e),
@@ -571,6 +597,7 @@ impl Studio {
         }
         self.queued = e.queued();
         self.tricks = e.tricks();
+        self.watch_stage(e);
         self.sounding = !e.quiet();
         // Work out what the sound looks like, if it is on the screen and has changed.
         let now = (self.patch_here(), self.last[self.track].note);
@@ -614,12 +641,15 @@ impl Studio {
         self.after_change();
     }
 
-    /// Samples in recordings that only the past still knows.
+    /// Samples in recordings, and bytes in takes, that only the past still knows.
     fn past_tape(&self) -> usize {
         let parts = self.past.back.iter().chain(&self.past.forward).flat_map(|c| &c.parts);
         let mut seen: Vec<*const Tape> = self.song.tapes.iter().flatten().map(Arc::as_ptr).collect();
         let mut all = 0;
         for p in parts {
+            if let Part::Show(Some(s)) = p {
+                all += s.moves.len() * size_of::<crate::show::Move>();
+            }
             if let Part::Tape(_, Some(t)) = p {
                 if !seen.contains(&Arc::as_ptr(t)) {
                     seen.push(Arc::as_ptr(t));
@@ -658,6 +688,9 @@ impl Studio {
                 parts.push(Part::Tape(i as u8, self.before.tapes[i].clone()));
             }
         }
+        if self.song.show != self.before.show {
+            parts.push(Part::Show(self.before.show.clone()));
+        }
         if self.mutes != self.were {
             parts.push(Part::Mutes(self.were));
         }
@@ -684,6 +717,7 @@ impl Studio {
             match p {
                 Part::Head(h) => self.song.head = *h,
                 Part::Mutes(m) => (self.mutes, self.only) = (m, None),
+                Part::Show(s) => self.song.show = s,
                 Part::Tape(i, tape) => self.song.tapes[i as usize] = tape,
                 Part::Line(p, t, line) => {
                     self.song.patterns[p as usize].tracks[t as usize] = *line;
@@ -702,6 +736,7 @@ impl Studio {
             self.edits = 0;
         }
         self.row = self.row.min(self.song.head.row_count as usize - 1);
+        self.start = self.start.min(self.song.head.row_count - 1);
         self.say = if back { "Undone. The full stop key does it again." } else { "Done again." }.into();
     }
 
@@ -931,7 +966,8 @@ impl Studio {
         } else {
             Order::Play(match self.page {
                 Page::Song if self.setting.is_none() => From::Row(self.row as u8),
-                Page::Song | Page::Stage | Page::Songs => From::Row(0),
+                Page::Stage => From::Row(self.start),
+                Page::Song | Page::Songs => From::Row(0),
                 Page::Ideas if self.goes_round() => From::Pattern(crate::ideas::first_bar(self.pattern) as u8),
                 _ => From::Pattern(self.pattern),
             })
@@ -1499,23 +1535,6 @@ impl Studio {
             Key::Enter => self.wish = Some(Wish::Open(self.pick - SONGS.len() - 1)),
             Key::Backspace if self.pick > SONGS.len() => self.asking = true,
             Key::Backspace => self.say = "These songs stay. Your own can be deleted.".into(),
-            _ => {}
-        }
-    }
-
-    fn stage_key(&mut self, key: Key) {
-        match key {
-            Key::Up | Key::Down => {
-                self.sweep = (self.sweep + if key == Key::Up { 10 } else { -10 }).clamp(-100, 100);
-                self.orders.push(Order::Sweep(self.sweep));
-            }
-            Key::Enter => {
-                self.sweep = 0;
-                self.orders.push(Order::Sweep(0));
-            }
-            Key::Char('b') => self.orders.push(Order::Trick(Trick::Drop)),
-            Key::Char('n') => self.orders.push(Order::Trick(Trick::Stutter)),
-            Key::Char('m') => self.orders.push(Order::Trick(Trick::Throw)),
             _ => {}
         }
     }

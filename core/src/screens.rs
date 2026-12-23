@@ -144,7 +144,7 @@ fn footer(s: &Studio, p: &mut Picture) {
         Page::Mixer if s.fader >= TRACKS => "↑↓ turn   b: balance   c: sound check",
         Page::Mixer => "↑↓ level   n m: echo   v: only this   b: balance",
         Page::Check => "Any F key: back to the mixer",
-        _ => "1-8: silence one   ↑↓ sweep   Enter: sweep off",
+        _ => "1-8: silence one   ←→ scene   ↑↓ sweep   ?: all keys",
     };
     p.text(10, y - 15, Small, Dark, hint);
 }
@@ -1067,7 +1067,7 @@ const HOP: [i32; 5] = [0, 2, 8, 11, 6];
 fn stage(s: &Studio, p: &mut Picture) {
     let (w, h) = p.size();
     // Two rows of four, the drums in front.
-    let floor = [HEAD + 122, HEAD + 256];
+    let floor = [HEAD + 116, HEAD + 244];
     for (row, y) in floor.into_iter().enumerate() {
         p.fill(area(8, y, w - 16, 2), Dark);
         p.fill(area(8, y + 2, w - 16, 5), Mist);
@@ -1078,31 +1078,75 @@ fn stage(s: &Studio, p: &mut Picture) {
     }
     // What is heard, as a line.
     let y = floor[1] + 24;
-    let band = area(8, y, w - 16, 54);
+    let band = area(8, y, w - 16, 36);
     p.pill(band, Dark);
     let from = |i: usize| s.scope[(s.scope_at + i) % 256] as i32;
     let start = (1..60).find(|i| from(*i - 1) <= 0 && from(*i) > 0).unwrap_or(0);
     // In columns of four dots: chunky, and quick to send.
     for i in 0..76usize {
-        let (a, b) = (from(start + i * 5 / 2) * 23 / 128, from(start + (i + 1) * 5 / 2) * 23 / 128);
-        p.fill(area(band.x0 + 8 + i as i32 * 4, y + 26 - a.max(b), 4, (a - b).abs() + 2), Light);
+        let (a, b) = (from(start + i * 5 / 2) * 16 / 128, from(start + (i + 1) * 5 / 2) * 16 / 128);
+        p.fill(area(band.x0 + 8 + i as i32 * 4, y + 17 - a.max(b), 4, (a - b).abs() + 2), Light);
     }
     // The hands on the mix.
-    let y = band.y1 + 10;
-    for (i, (key, name)) in [("b", "Drums out"), ("n", "Stutter"), ("m", "Into echo")].into_iter().enumerate() {
-        let a = area(8 + i as i32 * 108, y, 104, 24);
+    let y = band.y1 + 7;
+    let pad = |p: &mut Picture, a: Area, key: &str, name: &str, on: bool| {
         p.pill(a, Dark);
-        let on = s.tricks[i];
         if !on {
             p.pill(a.inside(1), Light);
         }
-        key_cap(p, a.x0 + 6, a.y0 + 5, key);
+        key_cap(p, a.x0 + 4, a.y0 + 4, key);
         if on {
-            p.frame(area(a.x0 + 5, a.y0 + 4, 15, 17), 1, Light);
+            p.frame(area(a.x0 + 3, a.y0 + 3, 15, 17), 1, Light);
         }
-        p.text(a.x0 + 26, a.y0 + 8, Bold, if on { Light } else { Dark }, name);
+        p.text(a.x0 + 21, a.y0 + 7, Bold, if on { Light } else { Dark }, name);
+    };
+    for (i, (key, name)) in [("b", "No drums"), ("n", "Stutter"), ("m", "Echo"), ("z", "Fill")].into_iter().enumerate() {
+        pad(p, area([8, 96, 176, 256][i], y, [84, 76, 76, 72][i], 23), key, name, s.tricks[i]);
     }
-    let y = y + 31;
+    // Scenes: this one, and what comes at the next bar line.
+    let y = y + 29;
+    let playing = s.playing() && s.look.song;
+    let now = s.scene_name(s.scene_now());
+    let x = p.text(10, y + 7, Small, Dark, if playing { "Now " } else { "Begin with " });
+    p.text(x, y + 7, Bold, Dark, &if playing { now } else { format!("← {now} →") });
+    if playing {
+        let next = s.scene_name(s.scene_next());
+        let chosen = s.going.is_some();
+        let wide = Picture::width(&next, Bold);
+        if chosen {
+            p.pill(area(150, y, wide + 36, 23), Dark);
+        }
+        let ink = if chosen { Light } else { Dark };
+        p.text(157, y + 7, Small, ink, "→");
+        p.text(171, y + 7, Bold, ink, &next);
+        pad(p, area(256, y, 72, 23), "v", "Stay", s.staying);
+    }
+    // The take.
+    let y = y + 29;
+    let long = |steps: u32| time_text(steps * 15 / h_of(s));
+    if s.performing {
+        let all = s.song.show.as_ref().map_or(0, |t| t.end.step as u32);
+        p.text(10, y + 7, Bold, Dark, "Your take, as you played it");
+        p.right(w - 10, y + 7, Small, Dark, &long(all));
+    } else if s.playing() {
+        let did = s.fresh.map_or(0, |f| f.1);
+        p.text(10, y + 7, Small, Dark, &if did == 0 { "What you do here is remembered.".into() } else { format!("{did} {} so far. Stop, then c keeps the take.", if did == 1 { "move" } else { "moves" }) });
+    } else {
+        let mut x = 8;
+        if s.song.show.is_some() {
+            pad(p, area(x, y, 92, 23), "x", "Play take", false);
+            x += 96;
+        }
+        if let Some((steps, moves)) = s.fresh {
+            pad(p, area(x, y, 96, 23), "c", "Keep this", false);
+            p.text(x + 102, y + 7, Small, Dark, &format!("{}, {moves} {}", long(steps as u32), if moves == 1 { "move" } else { "moves" }));
+        } else if let Some(t) = &s.song.show {
+            p.text(x + 6, y + 7, Small, Dark, &format!("{}, {} {}", long(t.end.step as u32), t.moves.len(), if t.moves.len() == 1 { "move" } else { "moves" }));
+        } else {
+            p.text(10, y + 7, Small, Dark, "Play it your way, then keep the take.");
+        }
+    }
+    let y = y + 29;
     p.text(10, y + 2, Small, Dark, "Duller");
     p.right(w - 10, y + 2, Small, Dark, "Thinner");
     let (l, r) = (54, w - 60);
@@ -1117,8 +1161,8 @@ fn stage(s: &Studio, p: &mut Picture) {
     for (i, r) in s.song.head.rows[..s.song.head.row_count as usize].iter().enumerate() {
         done += r.times as i32;
         let next = 10 + done * (w - 20) / all;
-        let passed = s.playing() && s.look.song && i < s.look.row as usize;
-        let here = s.playing() && s.look.song && i == s.look.row as usize;
+        let passed = playing && i < s.look.row as usize;
+        let here = playing && i == s.look.row as usize;
         p.fill(area(x, y, next - x - 1, 4), if passed || here { Dark } else { Mist });
         if here {
             p.fill(area(x, y - 2, next - x - 1, 2), Dark);
@@ -1126,6 +1170,8 @@ fn stage(s: &Studio, p: &mut Picture) {
         x = next;
     }
 }
+
+fn h_of(s: &Studio) -> u32 { s.song.head.tempo.max(1) as u32 }
 
 /// One of the eight, standing on `y`. A silenced one sits down and sleeps.
 fn dancer(s: &Studio, p: &mut Picture, t: usize, x: i32, floor: i32) {
@@ -1468,8 +1514,15 @@ fn help(s: &Studio, p: &mut Picture) {
         ("", "Mixer"),
         ("b v c", "Balance, only this, sound check"),
         ("", "Stage"),
+        ("1 to 8", "Silence one, let it back in"),
         ("b n m", "Drums out, stutter, into the echo"),
-        ("↑↓", "Sweep the whole mix"),
+        ("z", "Drum fill into the next bar"),
+        ("←→", "Choose the scene that comes next"),
+        ("v", "Stay in this scene, go on"),
+        ("↑↓ Enter", "Sweep the whole mix, sweep off"),
+        ("c", "Keep the take, when it has stopped"),
+        ("x", "Play the take"),
+        ("Backspace", "Throw the take away"),
     ];
     let mut y = HEAD + 12;
     for (key, what) in if s.help_more { two } else { one } {

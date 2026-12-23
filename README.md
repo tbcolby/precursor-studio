@@ -14,7 +14,8 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 - **Recordings** (F2 twice): from the microphone, from the pattern that plays, or one of six that come with it. Studio finds the pitch, so that the letters play it in tune, and the hits, so that a rhythm falls into slices and lands on the steps. Trim, loop without a seam, play backwards. Four to a song, six seconds together.
 - **Song** (F3): the whole song on one screen, up to 48 parts, eight tracks, every note a dot. A part is a pattern, how often, how much higher, and who plays. Parts form sections with names: Verse 1, Chorus 2. Tempo, key, scale, swing, echo, and how far the kick pushes the rest down.
 - **Mixer** (`9`): levels, echo, loudness meters, and for the whole mix loudness, low, high, a room, an old tape and volume, behind a limiter that looks ahead. One key listens to what you play and balances the tracks. A sound check shows how well the sound gets out.
-- **Stage** (`0`): eight performers who hop when they play. Send one to sleep, sweep the whole mix, take the drums out, stutter, or throw everything into the echo. The last three end by themselves at the next bar.
+- **Stage** (`0`): play the song live. Eight performers hop when they play; send one to sleep, sweep the whole mix, take the drums out, stutter, throw everything into the echo, or let the drums roll into the next bar. Choose the scene that comes next, or stay in one. Notes from the letters go on top.
+- **Keep the take**: what you do on Stage is remembered. One key keeps it with the song, another plays it again, sample for sample.
 - **Mark, copy, paste** (`B`, `C`, `V`): steps in a pattern, or parts and whole sections of a song.
 - **Undo** (`,`) and again (`.`) for every change to the open song, about 200 back, for silenced tracks, and back to the song that was open before. A deleted song comes back too, as long as you stay on the list.
 - **Seven songs**, written for this app: Night bus, Glass stairs, Tin robots, Low tide, Market day, Last train, Paper boats.
@@ -62,7 +63,9 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 | Mixer | ← →, ↑ ↓, `n` `m`, Enter | Track or dial, level, echo, silent or not |
 | | `b` `v` `c` | Balance the tracks, only this one, sound check |
 | Stage | ↑ ↓, Enter | Sweep the mix, sweep off |
-| | `b` `n` `m` | Drums out, stutter, into the echo |
+| | ← →, `v` | Choose the next scene, stay in this one |
+| | `b` `n` `m` `z` | Drums out, stutter, into the echo, a drum fill |
+| | `c` `x` Backspace | Keep the take, play it, throw it away |
 
 ## Measured
 
@@ -74,8 +77,9 @@ On a computer, by the tests and by `tools/cycles`:
 - **The room** dies away evenly, over 0.6 seconds at 20 and 2.7 at 100.
 - **No clicks**: starting, starting again and stopping never jump by more than the notes themselves do plus a thirtieth of full loudness.
 - **Always the same**: a song gives the same samples however many are asked for at once. Checksums of all seven are in `core/tests/checksums.txt`.
-- **Processor**: 1,550 to 2,020 cycles a sample on average for the first six songs, 3,390 for Paper boats. Every sound at its most expensive, eight at once, with room and tape: 5,600 for organs, the worst. The device has 12,500. This is a RISC-V program run in a counting simulator with guessed costs for memory and multiplication; cache misses are not counted, so the real number will be higher. Starting takes about 0.3 seconds by the same count.
-- **Memory**: at most 274 KB, after 3,000 random keys and with the recordings full.
+- **A take is the same again**: 60 songs played live with 40 random moves each, saved, opened and played again: 4.1 million samples, none different.
+- **Processor**: 1,540 to 2,010 cycles a sample on average for the first six songs, 3,370 for Paper boats. Every sound at its most expensive, eight at once, with room and tape: 5,600 for organs, the worst. The device has 12,500. This is a RISC-V program run in a counting simulator with guessed costs for memory and multiplication; cache misses are not counted, so the real number will be higher. Starting takes about 0.3 seconds by the same count.
+- **Memory**: at most 280 KB, after 3,000 random keys and with the recordings full and the longest take there is.
 - **Recordings**: the pitch is found within 1 cent for steady tones from 75 to 820 Hz, and any recording plays any note within 1 cent.
 - **In key**: 600 surprises for every track, in every key and scale, had no note outside it. Every note of a tune that falls on a half bar belongs to the chord.
 - **Nothing flashes**: every page of every song played for 25 seconds, and no piece of the screen 42 dots wide turned dark and light more than three times in a second.
@@ -84,7 +88,7 @@ On a computer, by the tests and by `tools/cycles`:
 
 | PDDB dictionary | Key | Contents |
 |---|---|---|
-| `studio.songs` | `song.00` and on | One song each, 1 to 5 KB, with a version and a checksum |
+| `studio.songs` | `song.00` and on | One song each, 1 to 5 KB, up to 6 more with a take, with a version and a checksum |
 | | `open` | Which song was open |
 | | `tape.NN.` and a number | A recording of song NN, up to 48 KB, with a checksum. It never changes |
 | | `volume` | One byte |
@@ -133,8 +137,10 @@ core/src/songs.rs     the seven songs
 core/src/kit.rs       ready-made sounds
 core/src/studio.rs    what the keys do, undo
 core/src/studio/arrange.rs  marking, copying, pasting, the song page
+core/src/show.rs      takes: what was done on stage, and when
 core/src/ideas.rs      chords that fit, even rhythms, surprises
 core/src/studio/ideas.rs  the page for them
+core/src/studio/stage.rs  playing live
 core/src/desk.rs      opening and saving songs
 core/src/screens.rs   every screen
 core/src/picture.rs   drawing, and what changed since the last picture

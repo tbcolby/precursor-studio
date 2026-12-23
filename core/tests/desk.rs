@@ -4,6 +4,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
 use common::Dice;
@@ -12,6 +13,7 @@ use studio_core::desk::{Desk, Refused, Shelf, MOST};
 use studio_core::engine::Engine;
 use studio_core::picture::{Face, Picture};
 use studio_core::screens::{self, DESIGNED_FOR};
+use studio_core::show::*;
 use studio_core::song::*;
 use studio_core::songs::SONGS;
 use studio_core::studio::*;
@@ -436,7 +438,7 @@ fn nothing_flashes() {
             let mut dark = vec![vec![]; 8 * 12 + 1];
             for i in 0..400 {
                 if i % 97 == 96 && page == "0" {
-                    b.keys(["b", "n", "m", "3", "^^^"][i / 97 % 5]);
+                    b.keys(["bz", "n>", "mv", "3", "^^^"][i / 97 % 5]);
                 }
                 b.wait(1);
                 screens::draw(&b.desk.studio, &mut p);
@@ -500,12 +502,14 @@ fn it_is_small_and_quick() {
         screens::draw(&b.desk.studio, &mut p);
         p.changes(&mut shown, |_, _| {});
     }
-    // Every recording full, some more in the past, and a new one on its way.
+    // A take as long as they come, every recording full, some more in the past, and a new one on its way.
     b.desk.studio.microphone = true;
     b.keys("\x04\x04\x04\x01");
     let s = &mut b.desk.studio;
     (s.page, s.track, s.reel, s.item, s.ready) = (Page::Tapes, 5, 0, 7, 1);
     b.keys("\n>\n^^^^^^^>_______\n^^^^^^^>_______>>\n^^^^^^^>_______\n__^^^^\n");
+    let moves = vec![Move { at: Moment::default(), act: Act::Go(0) }; MOVES];
+    b.desk.studio.song.show = Some(Arc::new(Show { row: 0, mutes: 0, end: Moment::default(), moves }));
     b.engine.hear(&[9000; 20_000]);
     b.wait(100);
     let used: usize = b.desk.studio.song.tapes.iter().flatten().map(|t| t.len()).sum();
@@ -552,6 +556,8 @@ fn write_a_save() {
     // A given song, a new step, a held knob, a changed sound, a verse
     // copied to the front, a track taken out, a section renamed.
     b.keys("8\x02\x02_______\n\x042>>\n>>>>\n5v>>^^^v\x02>>>>__\x03>>>>BBC<<<<<<<V3\nbbbmm");
+    // And played live: one silent, a fill, another scene. The take is kept.
+    b.keys("0 ~~~~~~1~~~~~~z~~~>~~~~ ~c~");
     b.wait(80);
     for (k, v) in shelf.files.borrow().iter() {
         std::fs::write(format!("tests/saves/{name}.{k}"), v).unwrap();
@@ -589,6 +595,13 @@ fn old_saves_open() {
             assert_eq!(s.song.tapes[0].as_ref().unwrap().name.as_str(), "Boots and cats", "{version}");
             assert_eq!(s.song.pieces(&s.song.head.patches[7]), 8, "{version}");
         }
+        // Takes came with 0.7.0.
+        let take = s.song.show.as_ref().map(|t| t.moves.iter().map(|m| m.act).collect::<Vec<_>>());
+        let before = ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6"].iter().any(|v| version.starts_with(v));
+        match take {
+            None => assert!(before, "{version}"),
+            Some(t) => assert!(!before && matches!(t[..], [Act::Mutes(1), Act::Trick(3), Act::Go(_)]), "{version}: {t:?}"),
+        }
         // Sections came with 0.4.0. Before it a song has none.
         let old = ["0.1", "0.2", "0.3"].iter().any(|v| version.starts_with(v));
         assert_eq!(s.song.head.section_name(0).is_empty(), old, "{version}");
@@ -597,7 +610,7 @@ fn old_saves_open() {
         assert_eq!(s.song.patterns[3], given.patterns[3], "{version}");
         assert_eq!(Song::from_bytes(&s.song.to_bytes()).unwrap().head, s.song.head);
     }
-    assert!(versions >= 6);
+    assert!(versions >= 7);
 }
 
 /// Levels that somebody spoilt come out right again, and one key undoes it.

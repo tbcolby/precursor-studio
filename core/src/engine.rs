@@ -5,10 +5,12 @@
 //! for at once makes no difference to what they are.
 
 use crate::math::*;
+use crate::show::{Act, Moment, Move, Show, MOVES, TRICKS};
 use crate::song::*;
 use crate::space::{Reel, Room};
 use crate::tape::{self, Take};
 use crate::voice::*;
+use alloc::sync::Arc;
 
 /// Longest echo, just over a second.
 const ECHO: usize = 8192;
@@ -56,6 +58,8 @@ pub enum Trick {
     Stutter,
     /// Everything into the echo.
     Throw,
+    /// The drums roll into the next bar.
+    Fill,
 }
 
 /// Several hits in one step.
@@ -91,9 +95,23 @@ pub struct Engine {
     skip: Option<(u8, u8)>,
     // Played by hand.
     pub mutes: u8,
-    tricks: [bool; 3],
+    tricks: [bool; TRICKS],
     stutter: u8,
     sweep: i32,
+    /// A fill has just ended: this bar begins with a crash.
+    crash: bool,
+    /// The part that comes at the next bar, whatever the song says.
+    go: Option<u8>,
+    /// Go round this section.
+    stay: bool,
+    // The take. Room for all of it is there from the start.
+    now: Moment,
+    log: alloc::vec::Vec<Move>,
+    /// Where the take began, and where it ended. No beginning: not writing one down.
+    began: Option<(u8, u8)>,
+    ended: Option<Moment>,
+    /// The take that is played again, and how far.
+    again: Option<(Arc<Show>, usize)>,
     // Mixing.
     duck: i32,
     ducked: i32,
@@ -160,9 +178,17 @@ impl Engine {
             count: 0,
             skip: None,
             mutes: 0,
-            tricks: [false; 3],
+            tricks: [false; TRICKS],
             stutter: 0,
             sweep: 0,
+            crash: false,
+            go: None,
+            stay: false,
+            now: Moment::default(),
+            log: alloc::vec::Vec::with_capacity(MOVES),
+            began: None,
+            ended: None,
+            again: None,
             duck: 0,
             ducked: ONE,
             line: alloc::vec![0; ECHO],
@@ -214,7 +240,10 @@ impl Engine {
         (self.master, self.swept, self.dc) = (Filter::default(), 0, (0, 0));
         (self.duck, self.ducked, self.count, self.sweep) = (0, ONE, 0, 0);
         (self.step, self.until, self.time, self.next) = (0, 0, 0, None);
-        self.tricks = [false; 3];
+        self.tricks = [false; TRICKS];
+        (self.crash, self.go, self.stay, self.again) = (false, None, false, None);
+        (self.now, self.began, self.ended) = (Moment::default(), None, None);
+        self.log.clear();
         self.skip = None;
         self.hall.clear(self.song.head.room);
         self.reel.clear(self.song.head.tape);
@@ -229,16 +258,97 @@ impl Engine {
                 self.whole = true;
                 self.row = r.min(self.song.head.row_count.max(1) - 1);
                 self.pattern = self.song.row(self.row as usize).pattern;
+                self.began = Some((self.row, self.mutes));
             }
         }
     }
 
+    // ---- On stage ----
+
+    /// Play the take that was kept with the song.
+    pub fn perform(&mut self) {
+        let Some(show) = self.song.show.clone() else { return };
+        self.mutes = show.mutes;
+        self.play(From::Row(show.row));
+        self.again = Some((show, 0));
+    }
+
+    /// Is a take being played again?
+    pub fn performing(&self) -> bool { self.again.is_some() }
+
+    /// Done by hand. A take that was playing goes on from here with whoever did it.
+    pub fn act(&mut self, act: Act) {
+        self.again = None;
+        self.apply(act);
+    }
+
+    fn apply(&mut self, act: Act) {
+        if self.playing && self.began.is_some() && self.ended.is_none() {
+            if self.log.len() < MOVES && self.now.step < u16::MAX {
+                self.log.push(Move { at: self.now, act });
+            } else {
+                // Full: a take that leaves things out would be a lie. It ends here.
+                self.ended = Some(self.now);
+            }
+        }
+        match act {
+            Act::Mutes(m) => self.mutes = m,
+            Act::Trick(t) => {
+                self.tricks[t as usize % TRICKS] ^= true;
+                self.stutter = self.step & !1;
+            }
+            Act::Sweep(to) => self.sweep = to.clamp(-100, 100) as i32,
+            Act::Go(r) => self.go = Some(r),
+            Act::Stay(on) => self.stay = on,
+            Act::Note { track, note, loud, chord } => self.by_hand(track as usize % TRACKS, note, loud, chord),
+        }
+    }
+
+    /// Whatever the take did at this moment. True if it is over.
+    fn follow(&mut self) -> bool {
+        while let Some((show, i)) = &mut self.again {
+            let Some(m) = show.moves.get(*i).filter(|m| m.at <= self.now) else {
+                return self.now >= show.end;
+            };
+            let act = m.act;
+            *i += 1;
+            self.apply(act);
+        }
+        false
+    }
+
+    /// The part that comes at the next bar, if somebody chose one.
+    pub fn going(&self) -> Option<u8> { self.go }
+
+    pub fn staying(&self) -> bool { self.stay }
+
+    /// Steps and moves of the take being made, or just made. None if nothing was done.
+    pub fn taken(&self) -> Option<(u16, usize)> {
+        self.began.filter(|_| !self.log.is_empty() && self.again.is_none())?;
+        Some((self.ended.unwrap_or(self.now).step, self.log.len()))
+    }
+
+    /// The take just made, once.
+    pub fn keep(&mut self) -> Option<Show> {
+        self.taken()?;
+        let (row, mutes) = self.began.take()?;
+        Some(Show { row, mutes, end: self.ended.unwrap_or(self.now), moves: self.log.clone() })
+    }
+
     /// Let everything ring out.
     pub fn stop(&mut self) {
+        if self.playing && self.ended.is_none() {
+            self.ended = Some(self.now);
+        }
+        if self.again.is_some() {
+            // Nothing new was done.
+            self.began = None;
+        }
+        (self.again, self.crash, self.go, self.stay) = (None, false, None, false);
         self.playing = false;
         self.rolls = [None; TRACKS];
         self.voices.iter_mut().for_each(Voice::stop);
-        self.tricks = [false; 3];
+        self.tricks = [false; TRICKS];
         self.sweep = 0;
         self.next = None;
     }
@@ -258,7 +368,9 @@ impl Engine {
     pub fn queued(&self) -> Option<u8> { self.next }
 
     /// Play a note by hand.
-    pub fn note(&mut self, track: usize, note: u8, loud: u8, chord: u8) {
+    pub fn note(&mut self, track: usize, note: u8, loud: u8, chord: u8) { self.act(Act::Note { track: track as u8, note, loud, chord }); }
+
+    fn by_hand(&mut self, track: usize, note: u8, loud: u8, chord: u8) {
         let step = Step { note, loud, chord, long: if track < DRUMS { 64 } else { 5 }, ..Step::EMPTY };
         let n = self.as_note(&step, 0);
         self.strike(track, &n);
@@ -268,12 +380,9 @@ impl Engine {
     /// played by hand, a little early.
     pub fn skip(&mut self, track: u8, step: u8) { self.skip = Some((track, step)); }
 
-    pub fn trick(&mut self, t: Trick) {
-        self.tricks[t as usize] ^= true;
-        self.stutter = self.step & !1;
-    }
+    pub fn trick(&mut self, t: Trick) { self.act(Act::Trick(t as u8)); }
 
-    pub fn tricks(&self) -> [bool; 3] { self.tricks }
+    pub fn tricks(&self) -> [bool; TRICKS] { self.tricks }
 
     /// 0 is silent, 100 as loud as it goes.
     pub fn set_volume(&mut self, knob: u8) { self.volume = loudness(knob) >> 1; }
@@ -290,7 +399,7 @@ impl Engine {
     pub fn forget_loud(&mut self) { (self.power, self.counted) = ([0; TRACKS], [0; TRACKS]); }
 
     /// Below 0 the mix gets duller, above it thinner. -100..=100.
-    pub fn sweep(&mut self, to: i32) { self.sweep = to.clamp(-100, 100); }
+    pub fn sweep(&mut self, to: i32) { self.act(Act::Sweep(to.clamp(-100, 100) as i8)); }
 
     pub fn sweeping(&self) -> i32 { self.sweep }
 
@@ -412,7 +521,10 @@ impl Engine {
             mutes |= 0b1111;
         }
         for track in 0..TRACKS {
-            let s = self.song.patterns[self.pattern as usize].tracks[track][shown as usize];
+            let mut s = self.song.patterns[self.pattern as usize].tracks[track][shown as usize];
+            if track < 3 && (self.crash || self.tricks[Trick::Fill as usize]) {
+                s = self.rolling(track, s);
+            }
             if !s.on() || mutes >> track & 1 == 1 {
                 continue;
             }
@@ -432,14 +544,44 @@ impl Engine {
             }
             self.strike(track, &n);
         }
+        self.crash = false;
         self.length = self.step_length(self.step);
         self.until += self.length;
+    }
+
+    /// A step of a drum in a fill, or in the crash after it.
+    fn rolling(&self, track: usize, s: Step) -> Step {
+        let line = |p: usize| self.song.patterns[p].tracks[track].iter().find(|s| s.on());
+        // The drum as the song tunes it.
+        let like = line(self.pattern as usize).or_else(|| (0..PATTERNS).find_map(line)).copied().unwrap_or(Step::EMPTY);
+        let hit = |loud: u8, roll: u8| {
+            let mut s = like;
+            (s.loud, s.roll, s.long) = (loud, roll, 4);
+            s
+        };
+        if self.crash {
+            return if track == 1 { s } else { hit(100, 1) };
+        }
+        let i = self.step;
+        match track {
+            0 if i % 4 == 0 => hit(90, 1),
+            // Louder and louder, and twice as fast at the end.
+            1 => hit(42 + i * 7 / 2, if i >= 12 { 2 } else { 1 }),
+            2 if i % 4 == 2 => hit(60, 1),
+            _ => Step::EMPTY,
+        }
     }
 
     /// After the last step of a bar: what comes now?
     fn turn(&mut self) {
         self.step = 0;
-        self.tricks = [false; 3];
+        self.crash = self.tricks[Trick::Fill as usize];
+        self.tricks = [false; TRICKS];
+        if let Some(r) = self.go.take() {
+            (self.whole, self.row, self.time) = (true, r.min(self.song.head.row_count.max(1) - 1), 0);
+            self.pattern = self.song.row(self.row as usize).pattern;
+            return;
+        }
         if !self.whole {
             if let Some(p) = self.next.take() {
                 self.pattern = p;
@@ -449,7 +591,11 @@ impl Engine {
         self.time += 1;
         if self.time >= self.song.row(self.row as usize).times {
             self.time = 0;
+            let (from, to) = self.song.head.scene(self.row as usize);
             self.row += 1;
+            if self.stay && self.row as usize > to {
+                self.row = from as u8;
+            }
             if self.row >= self.song.head.row_count {
                 self.row = 0;
             }
@@ -459,6 +605,9 @@ impl Engine {
 
     fn block(&mut self) {
         const BY: i32 = (BLOCK as i32) << 8;
+        if self.playing && self.follow() {
+            self.stop();
+        }
         if self.playing {
             if self.until <= 0 {
                 self.advance();
@@ -616,7 +765,9 @@ impl Engine {
 
         if self.playing {
             self.until -= BY;
+            self.now.into = self.now.into.saturating_add(1);
             if self.until <= 0 {
+                self.now = Moment { step: self.now.step.saturating_add(1), into: 0 };
                 self.step += 1;
                 if self.step as usize == STEPS {
                     self.turn();
