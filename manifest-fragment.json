@@ -1,0 +1,14 @@
+{
+    "studio": {
+        "context_name": "Studio",
+        "menu_name": {
+            "appmenu.studio": {
+                "en": "Studio",
+                "en-tts": "Studio",
+                "fr": "Studio",
+                "ja": "Studio",
+                "zh": "Studio"
+            }
+        }
+    }
+}

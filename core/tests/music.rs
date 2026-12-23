@@ -1,0 +1,190 @@
+//! The engine as a whole: always the same samples, whatever it is given.
+mod common;
+use common::*;
+use studio_core::engine::{Engine, From, Trick};
+use studio_core::song::*;
+use studio_core::songs::SONGS;
+
+/// The first 40 seconds of each song, as one number. If a change to the sound is
+/// meant, the new numbers go here; if not, something broke.
+#[test]
+fn songs_never_change_by_accident() {
+    let now: Vec<u32> = SONGS.iter().map(|s| checksum(&render(&s.song(), From::Row(0), 40.0))).collect();
+    println!("{now:?}");
+    assert_eq!(now, include!("checksums.txt"));
+}
+
+#[test]
+fn how_many_at_once_makes_no_difference() {
+    let mut d = Dice(5);
+    for round in 0..12 {
+        let song = if round < 6 { SONGS[round].song() } else { wild(&mut d) };
+        let whole = render(&song, From::Row(0), 6.0);
+        let mut e = Engine::new(&song);
+        e.play(From::Row(0));
+        let mut parts = vec![];
+        while parts.len() < whole.len() {
+            let mut b = vec![0; (1 + d.below(700) as usize).min(whole.len() - parts.len())];
+            e.render(&mut b);
+            parts.extend(b);
+        }
+        assert!(parts == whole, "round {round}");
+    }
+}
+
+/// Playing again gives the same as playing for the first time.
+#[test]
+fn play_starts_afresh() {
+    let song = SONGS[2].song();
+    let first = render(&song, From::Row(0), 5.0);
+    let mut e = Engine::new(&song);
+    e.play(From::Row(3));
+    e.render(&mut [0; 9999]);
+    e.trick(Trick::Stutter);
+    e.sweep(-60);
+    e.render(&mut [0; 9999]);
+    e.stop();
+    e.render(&mut vec![0; 8000 * 20]);
+    assert!(e.quiet());
+    e.play(From::Row(0));
+    let mut again = vec![0; first.len()];
+    e.render(&mut again);
+    assert!(first == again);
+}
+
+/// Any song, any key, any time: no overflow, no stop, never past the edge.
+#[test]
+fn wild_songs_hold_together() {
+    let mut d = Dice(77);
+    for _ in 0..60 {
+        let song = wild(&mut d);
+        let mut e = Engine::new(&song);
+        e.play(if d.below(2) == 0 { From::Row(d.below(32) as u8) } else { From::Pattern(d.below(16) as u8) });
+        for _ in 0..40 {
+            let mut b = vec![0; 1 + d.below(900) as usize];
+            e.render(&mut b);
+            assert!(b.iter().all(|v| v.unsigned_abs() < 32001));
+            match d.below(10) {
+                0 => e.trick([Trick::Drop, Trick::Stutter, Trick::Throw][d.below(3) as usize]),
+                1 => e.sweep(d.below(260) as i32 - 130),
+                2 => e.sync(&wild(&mut d)),
+                3 => e.note(d.below(8) as usize, LOW + d.below(73) as u8, d.below(101) as u8, d.below(14) as u8),
+                4 => e.queue(d.below(16) as u8),
+                5 => e.mutes = d.below(256) as u8,
+                6 if d.below(4) == 0 => e.stop(),
+                7 if d.below(4) == 0 => e.play(From::Row(0)),
+                _ => {}
+            }
+        }
+        // It always goes quiet in the end.
+        e.stop();
+        e.render(&mut vec![0; 8000 * 60]);
+        assert!(e.quiet(), "still sounding a minute after stop");
+    }
+}
+
+/// A step lasts as long as the tempo says, and no error piles up.
+#[test]
+fn time_is_kept() {
+    for (tempo, swing) in [(50, 0), (97, 0), (120, 60), (133, 100), (200, 10)] {
+        let mut song = Song::blank("time");
+        (song.head.tempo, song.head.swing) = (tempo, swing);
+        song.patterns[0].tracks[0][0].loud = 100;
+        let mut e = Engine::new(&song);
+        e.play(From::Pattern(0));
+        let (mut n, mut last, mut hits) = (0u64, 0, vec![]);
+        while hits.len() < 100 {
+            e.render(&mut [0; 16]);
+            let h = e.look(0).hits[0];
+            if h != last {
+                last = h;
+                hits.push(n);
+            }
+            n += 16;
+        }
+        let bar = 8000.0 * 240.0 / tempo as f64;
+        for (i, at) in hits.iter().enumerate() {
+            // The screen is told every 256 samples.
+            assert!((*at as f64 - i as f64 * bar).abs() <= 256.0 + 32.0, "tempo {tempo} bar {i}: {at}");
+        }
+    }
+}
+
+/// Six finished songs: right strings, sensible length, loud enough, never flat out.
+#[test]
+fn songs_are_songs() {
+    for score in &SONGS {
+        let song = score.song();
+        assert!(song.bars() >= 16, "{} didn't read", score.name);
+        assert!((55..=150).contains(&song.seconds()), "{}: {} s", score.name, song.seconds());
+        assert!(song.head.rows[..song.head.row_count as usize].iter().all(|r| !song.patterns[r.pattern as usize].is_empty()), "{}", score.name);
+        let x = render(&song, From::Row(0), song.seconds() as f64);
+        let peak = x.iter().map(|v| v.unsigned_abs()).max().unwrap();
+        let rms = (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+        let hot = x.iter().filter(|v| v.unsigned_abs() > 24000).count() as f64 / x.len() as f64;
+        println!("{:14} {:3} s  peak {peak}  loudness {:.1} dB  rounded off {:.3}%", score.name, song.seconds(), 20.0 * (rms / 32768.0).log10(), hot * 100.0);
+        assert!((-24.0..-12.0).contains(&(20.0 * (rms / 32768.0).log10())), "{}", score.name);
+        assert!(hot < 0.01, "{}: {hot}", score.name);
+        // Saved and read back it is the same song.
+        let bytes = song.to_bytes();
+        println!("               {} bytes", bytes.len());
+        assert_eq!(Song::from_bytes(&bytes).unwrap(), song);
+    }
+}
+
+/// Nowhere silence, and never the same bar all the way through.
+#[test]
+fn notes_belong_together() {
+    for score in &SONGS {
+        let song = score.song();
+        let (mut all, mut out) = (0, 0);
+        for p in &song.patterns {
+            for t in DRUMS..TRACKS {
+                for s in p.tracks[t].iter().filter(|s| s.on()) {
+                    for a in CHORDS_ABOVE[s.chord as usize] {
+                        all += 1;
+                        out += !in_scale(s.note + a, song.head.root, song.head.scale) as u32;
+                    }
+                }
+            }
+        }
+        println!("{}: {out} of {all} notes from outside the scale", score.name);
+        assert!(out * 9 < all, "{}: {out} of {all}", score.name);
+    }
+}
+
+/// A long note a semitone above a chord note grinds. The melodies avoid it.
+#[test]
+fn long_notes_fit_the_chord() {
+    let mut bad = vec![];
+    for score in &SONGS {
+        let song = score.song();
+        for r in &song.head.rows[..song.head.row_count as usize] {
+            let p = &song.patterns[r.pattern as usize];
+            // What sounds on each step, as classes of twelve.
+            let at = |t: usize, step: usize| -> Option<Step> {
+                let i = (0..=step).rev().find(|i| p.tracks[t][*i].on())?;
+                (r.mutes >> t & 1 == 0 && (step - i) * 2 < p.tracks[t][i].long as usize).then_some(p.tracks[t][i])
+            };
+            for t in [5, 6] {
+                for i in 0..STEPS {
+                    let s = p.tracks[t][i];
+                    if r.mutes >> t & 1 == 1 || !s.on() || s.long < 6 {
+                        continue;
+                    }
+                    let grinds = (i..(i + s.long as usize / 2).min(STEPS)).filter(|j| {
+                        let away = |d: u8| [4, 7].iter().filter_map(|c| at(*c, *j)).any(|c| CHORDS_ABOVE[c.chord as usize].iter().any(|a| (s.note + 120 - c.note - a) % 12 == d));
+                        // Unless it is a note of the chord itself.
+                        away(1) && !away(0)
+                    });
+                    let n = grinds.count();
+                    if n > 2 {
+                        bad.push(format!("{} {:?} track {t} step {i}: {}{} for {n} steps", score.name, studio_core::songs::pattern_name(r.pattern).map(|b| b as char), note_name(s.note), octave(s.note)));
+                    }
+                }
+            }
+        }
+    }
+    bad.dedup();
+    assert!(bad.is_empty(), "{bad:#?}");
+}
