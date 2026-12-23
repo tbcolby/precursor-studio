@@ -163,7 +163,7 @@ fn random_keys() {
             let s = &b.desk.studio;
             seen.insert(format!("{:?}", s.page));
             assert!(s.track < TRACKS && s.step < STEPS && (s.pattern as usize) < PATTERNS && s.place < PLACES);
-            assert!(s.row < s.song.head.row_count as usize && s.pick < s.picks());
+            assert!(s.row < ROWS && s.row <= s.song.head.row_count as usize && s.pick < s.picks());
             assert!(Picture::width(&s.say, Face::Small) <= 318, "too long: {}", s.say);
             if i % 7 == 0 {
                 screens::draw(s, &mut picture);
@@ -258,7 +258,7 @@ fn songs_are_kept() {
     b.desk.studio.pick = SONGS.len() + 1;
     b.keys("\x08x");
     assert_eq!(shelf.songs(), 2);
-    b.keys("\x08\n");
+    b.keys("\x08\n\x01");
     assert_eq!(shelf.songs(), 1);
 }
 
@@ -549,8 +549,9 @@ fn write_a_save() {
     let name = std::env::var("SAVE").expect("SAVE=0.N.0");
     let shelf = Drawer::default();
     let mut b = Bench::new(&shelf);
-    // A given song, a new step, a held knob, a changed sound, a new row.
-    b.keys("8\x02\x02_______\n\x042>>\n>>>>\n5v>>^^^v\x02>>>>__\x03___\nn");
+    // A given song, a new step, a held knob, a changed sound, a verse
+    // copied to the front, a track taken out, a section renamed.
+    b.keys("8\x02\x02_______\n\x042>>\n>>>>\n5v>>^^^v\x02>>>>__\x03>>>>BBC<<<<<<<V3\nbbbmm");
     b.wait(80);
     for (k, v) in shelf.files.borrow().iter() {
         std::fs::write(format!("tests/saves/{name}.{k}"), v).unwrap();
@@ -588,6 +589,9 @@ fn old_saves_open() {
             assert_eq!(s.song.tapes[0].as_ref().unwrap().name.as_str(), "Boots and cats", "{version}");
             assert_eq!(s.song.pieces(&s.song.head.patches[7]), 8, "{version}");
         }
+        // Sections came with 0.4.0. Before it a song has none.
+        let old = ["0.1", "0.2", "0.3"].iter().any(|v| version.starts_with(v));
+        assert_eq!(s.song.head.section_name(0).is_empty(), old, "{version}");
         assert_eq!((s.song.head.push, s.song.head.low, s.song.head.high), (50, 50, 50), "{version}");
         assert_eq!(s.song.patterns[3], given.patterns[3], "{version}");
         assert_eq!(Song::from_bytes(&s.song.to_bytes()).unwrap().head, s.song.head);
@@ -739,7 +743,7 @@ fn recordings_are_kept() {
     b.desk.reload();
     b.desk.studio.page = Page::Songs;
     b.desk.studio.pick = SONGS.len() + 1;
-    b.keys("\x08\n");
+    b.keys("\x08\n\x01");
     assert_eq!((shelf.songs(), reels(&shelf).len()), (0, 0));
 }
 

@@ -11,10 +11,11 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 - **Every step has its own note, loudness, length, number of hits, slide and, on the last track, chord.** `v` holds a step: the knobs then change that step and no other, up to three knobs a step.
 - **Sound** (F2): sixteen knobs and five machines. Drum, Noise, Wave, Bell and String. The wave is drawn as you turn. 26 ready-made sounds to start from.
 - **Recordings** (F2 twice): from the microphone, from the pattern that plays, or one of six that come with it. Studio finds the pitch, so that the letters play it in tune, and the hits, so that a rhythm falls into slices and lands on the steps. Trim, loop without a seam, play backwards. Four to a song, six seconds together.
-- **Song** (F3): up to 48 rows, each a pattern, how often, how much higher, and who plays. Tempo, key, scale, swing, echo, and how far the kick pushes the rest down.
+- **Song** (F3): the whole song on one screen, up to 48 parts, eight tracks, every note a dot. A part is a pattern, how often, how much higher, and who plays. Parts form sections with names: Verse 1, Chorus 2. Tempo, key, scale, swing, echo, and how far the kick pushes the rest down.
 - **Mixer** (`9`): levels, echo, loudness meters, and for the whole mix loudness, low, high and volume, behind a limiter that looks ahead. One key listens to what you play and balances the tracks. A sound check shows how well the sound gets out.
 - **Stage** (`0`): eight performers who hop when they play. Send one to sleep, sweep the whole mix, take the drums out, stutter, or throw everything into the echo. The last three end by themselves at the next bar.
-- **Undo** (`,`) and again (`.`) for every change to the open song, about 200 back.
+- **Mark, copy, paste** (`B`, `C`, `V`): steps in a pattern, or parts and whole sections of a song.
+- **Undo** (`,`) and again (`.`) for every change to the open song, about 200 back, for silenced tracks, and back to the song that was open before. A deleted song comes back too, as long as you stay on the list.
 - **Six songs**, written for this app: Night bus, Glass stairs, Tin robots, Low tide, Market day, Last train.
 
 ## Keys
@@ -39,6 +40,7 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 | | `c` | Write what is played |
 | | `v` | Hold this step and go to its knobs |
 | | `C` `V` | Copy and paste a track, or a pattern from the row of patterns |
+| | `B` | Mark steps; arrows stretch it. Twice: the whole pattern. Then `C`, `n` `m`, Backspace |
 | Sound | ← → | Choose a knob |
 | | ↑ ↓, `n` `m` | Turn it by five, by one |
 | | Enter | One row down |
@@ -46,9 +48,12 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 | | Backspace | On a held step: this knob as the track has it |
 | Recordings | ↑ ↓, ← → or `n` `m`, Enter | Choose a line, change it, do it |
 | | Backspace | Remove the recording. `,` brings it back |
-| Song | arrows, `n` `m` | Move, change |
-| | Enter, Backspace | Add a row, remove it |
-| Songs | Enter, Backspace | Open, delete one of your own (it asks) |
+| Song | arrows | Move. Above the tracks are the patterns, above those the settings |
+| | Enter, Backspace | Track in or out. On the pattern: open it, remove the part. At the end: one more part |
+| | `b`, `n` `m` | Next thing about the part, less, more |
+| | `B` | Mark parts; ← → stretch it. Twice: the whole section |
+| | `C` `V` | Copy and step behind it, paste before this part |
+| Songs | Enter, Backspace | Open, delete one of your own (it asks). `,` brings it back |
 | Mixer | ← →, ↑ ↓, `n` `m`, Enter | Track or dial, level, echo, silent or not |
 | | `b` `v` `c` | Balance the tracks, only this one, sound check |
 | Stage | ↑ ↓, Enter | Sweep the mix, sweep off |
@@ -80,6 +85,7 @@ On a computer, by the tests and by `tools/cycles`:
 - Saved two seconds after the last key, a minute while music plays (writing might make it stumble), and on leaving the app.
 - A song that is damaged, or that a newer version wrote, stays in the list and is never written over.
 - If saving fails, it says so, keeps the song open and tries again. It won't open another one until it is saved.
+- A deleted song is really deleted when you leave the list of songs, or the app.
 - When a base is closed, its songs disappear from the list, and from the screen.
 
 ## Limitations
@@ -117,6 +123,7 @@ core/src/song.rs      what a song is, and how it is written down
 core/src/songs.rs     the six songs
 core/src/kit.rs       ready-made sounds
 core/src/studio.rs    what the keys do, undo
+core/src/studio/arrange.rs  marking, copying, pasting, the song page
 core/src/desk.rs      opening and saving songs
 core/src/screens.rs   every screen
 core/src/picture.rs   drawing, and what changed since the last picture

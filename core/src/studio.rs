@@ -18,6 +18,10 @@ use crate::songs::{pattern_name, SONGS};
 use crate::tape::{self, Take, Tape};
 use crate::tapes;
 
+mod arrange;
+use arrange::Clip;
+pub use arrange::{Block, ASKS};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Stay,
@@ -74,6 +78,10 @@ pub enum Wish {
     /// Open the person's own song, by its place on the shelf.
     Open(usize),
     Delete(usize),
+    /// Bring back the song just deleted.
+    Restore,
+    /// Open the song that was open before.
+    Former,
 }
 
 /// Where the open song comes from.
@@ -90,6 +98,8 @@ enum Part {
     Head(alloc::boxed::Box<Head>),
     Line(u8, u8, alloc::boxed::Box<Line>),
     Tape(u8, Option<Arc<Tape>>),
+    /// Who was silent. Not a part of the song.
+    Mutes(u8),
 }
 
 /// Pieces that changed together, and what the person was turning.
@@ -104,11 +114,18 @@ const PAST: usize = 220;
 const PAST_TAPE: usize = 24_000;
 
 #[derive(Default)]
-struct Past {
+pub struct Past {
     back: Vec<Change>,
     forward: Vec<Change>,
     /// The oldest changes had to go.
     cut: bool,
+}
+
+/// Another song that was open, with its own past. Undo goes back to it.
+struct Former {
+    /// It was opened after this one: "do it again" leads there.
+    ahead: bool,
+    past: Past,
 }
 
 /// The places on the sound page: a ready-made sound, the machine, sixteen knobs.
@@ -172,6 +189,8 @@ pub struct Studio {
     /// The song as the engine and the past know it.
     before: Song,
     past: Past,
+    /// The song that was open before this one.
+    former: Option<Former>,
     pub home: Home,
     /// Counts changes, so that the app knows when to save.
     pub edits: u32,
@@ -189,19 +208,26 @@ pub struct Studio {
     pub write: bool,
     pub octaves: [u8; TRACKS],
     last: [Step; TRACKS],
-    copied: Option<(Line, bool)>,
-    copied_pattern: Option<alloc::boxed::Box<Pattern>>,
+    clip: Option<Clip>,
+    /// Parts of a song that were copied.
+    parts: Vec<Row>,
+    /// Where marking began: a step and a track, or a part. The cursor is the other end.
+    mark: Option<(usize, usize)>,
     /// On the song page: a setting, or a row and what in it.
     pub setting: Option<usize>,
     pub row: usize,
-    /// 0 pattern, 1 times, 2 higher, 3.. tracks.
-    pub column: usize,
+    /// Which of [`ASKS`].
+    pub ask: usize,
     /// Typing a name.
     pub naming: Option<String>,
     pub shelf: Vec<Name>,
     pub pick: usize,
     pub asking: bool,
+    /// A song was just deleted, and can still come back.
+    pub gone: bool,
     pub mutes: u8,
+    /// The mutes as the past knows them.
+    were: u8,
     /// Only one track is to be heard: that one, and who was silent before.
     only: Option<(u8, u8)>,
     /// On the mixer: a track, or [`WHOLE`] of the mix.
@@ -289,16 +315,20 @@ impl Studio {
             write: false,
             octaves: [5, 5, 5, 5, 3, 5, 5, 4],
             last: [Step { loud: 78, ..Step::EMPTY }; TRACKS],
-            copied: None,
-            copied_pattern: None,
+            clip: None,
+            parts: Vec::new(),
+            mark: None,
             setting: None,
             row: 0,
-            column: 0,
+            ask: 0,
             naming: None,
             shelf: Vec::new(),
             pick: 0,
             asking: false,
+            gone: false,
             mutes: 0,
+            were: 0,
+            former: None,
             only: None,
             fader: 0,
             volume: 90,
@@ -355,16 +385,32 @@ impl Studio {
             let written = self.song.patterns.iter().flat_map(|p| p.tracks[t]).find(|s| s.on());
             self.last[t] = written.map_or(start, |s| Step { held: [FREE; HELD], slide: false, roll: 1, ..s });
         }
-        (self.track, self.step, self.top, self.row, self.column, self.setting) = (0, 0, false, 0, 0, None);
-        (self.hold, self.write, self.mutes, self.sweep, self.only) = (false, false, 0, 0, None);
+        (self.track, self.step, self.top, self.row, self.setting, self.mark) = (0, 0, false, 0, None, None);
+        (self.hold, self.write, self.mutes, self.were, self.sweep, self.only) = (false, false, 0, 0, 0, None);
         self.shown_sound = None;
     }
 
-    /// Start working on this song.
+    /// Start working on this song. Undo leads back to the one that was open.
     pub fn open(&mut self, song: Song, home: Home) {
+        self.former = Some(Former { ahead: false, past: core::mem::take(&mut self.past) });
+        self.show(song, home);
+    }
+
+    /// Nothing leads back: the song that was open is gone.
+    pub fn forget_former(&mut self) { self.former = None; }
+
+    /// Go back, or forward, to the song that was open before this one.
+    pub fn reopen(&mut self, song: Song, home: Home) {
+        let Some(f) = self.former.take() else { return };
+        let past = core::mem::replace(&mut self.past, f.past);
+        self.former = Some(Former { ahead: !f.ahead, past });
+        self.show(song, home);
+        self.say = format!("{} {}.", if f.ahead { "Forward to" } else { "Back to" }, self.song.head.name.as_str());
+    }
+
+    fn show(&mut self, song: Song, home: Home) {
         self.song = song;
         self.before.copy_from(&self.song);
-        self.past = Past::default();
         self.home = home;
         self.edits = 0;
         self.settle();
@@ -539,6 +585,11 @@ impl Studio {
             return;
         }
         self.past.forward.clear();
+        // One past at a time: the other song keeps its name, not its history.
+        self.former = self.former.take().filter(|f| !f.ahead).map(|f| {
+            let cut = f.past.cut || !f.past.back.is_empty();
+            Former { past: Past { cut, ..Past::default() }, ..f }
+        });
         let same = turning.is_some() && self.past.back.last().is_some_and(|c| c.turning == turning);
         if !same {
             self.past.back.push(Change { parts, turning });
@@ -567,9 +618,15 @@ impl Studio {
     }
 
     fn after_change(&mut self) {
-        self.before.copy_from(&self.song);
-        self.edits += 1;
-        self.orders.push(Order::Sync);
+        if self.were != self.mutes {
+            self.were = self.mutes;
+            self.orders.push(Order::Mutes(self.mutes));
+        }
+        if self.song != self.before {
+            self.before.copy_from(&self.song);
+            self.edits += 1;
+            self.orders.push(Order::Sync);
+        }
     }
 
     /// The old state of every piece that is different now.
@@ -588,12 +645,20 @@ impl Studio {
                 parts.push(Part::Tape(i as u8, self.before.tapes[i].clone()));
             }
         }
+        if self.mutes != self.were {
+            parts.push(Part::Mutes(self.were));
+        }
         parts
     }
 
     fn travel(&mut self, back: bool) {
         let from = if back { self.past.back.pop() } else { self.past.forward.pop() };
+        self.mark = None;
         let Some(change) = from else {
+            if self.former.as_ref().is_some_and(|f| f.ahead != back) && !(back && self.past.cut) {
+                self.wish = Some(Wish::Former);
+                return;
+            }
             self.say = match back {
                 true if self.past.cut => "Nothing left to undo. What came before is forgotten.",
                 true => "Nothing left to undo.",
@@ -605,6 +670,7 @@ impl Studio {
         for p in change.parts {
             match p {
                 Part::Head(h) => self.song.head = *h,
+                Part::Mutes(m) => (self.mutes, self.only) = (m, None),
                 Part::Tape(i, tape) => self.song.tapes[i as usize] = tape,
                 Part::Line(p, t, line) => {
                     self.song.patterns[p as usize].tracks[t as usize] = *line;
@@ -618,6 +684,10 @@ impl Studio {
         let other = Change { parts: self.differing(), turning: None };
         if back { &mut self.past.forward } else { &mut self.past.back }.push(other);
         self.after_change();
+        if self.past.back.is_empty() && !self.past.cut && matches!(self.home, Home::Given(_)) {
+            // As it came: nothing to keep.
+            self.edits = 0;
+        }
         self.row = self.row.min(self.song.head.row_count as usize - 1);
         self.say = if back { "Undone. The full stop key does it again." } else { "Done again." }.into();
     }
@@ -717,6 +787,16 @@ impl Studio {
     pub fn on_key(&mut self, key: Key) -> Action {
         self.say.clear();
         self.struck = None;
+        let (page, pattern) = (self.page, self.pattern);
+        let action = self.press(key);
+        // What is marked belongs to the page and pattern it was marked on.
+        if self.page != page || self.page == Page::Beat && self.pattern != pattern {
+            self.mark = None;
+        }
+        action
+    }
+
+    fn press(&mut self, key: Key) -> Action {
         if self.naming.is_some() {
             self.name_key(key);
             return Action::Stay;
@@ -766,7 +846,10 @@ impl Studio {
                     _ => self.pick,
                 };
             }
-            Key::F(3) => self.page = Page::Song,
+            Key::F(3) => {
+                self.page = Page::Song;
+                self.row = self.row.min(self.song.head.row_count as usize - 1);
+            }
             Key::F(4) if self.page == Page::Beat => return Action::Leave,
             Key::F(4) => self.page = Page::Beat,
             Key::Enter | Key::Char(' ') if self.page == Page::Check => {
@@ -794,6 +877,7 @@ impl Studio {
                 self.top = false;
             }
             Key::Char('!') => self.mute(self.track),
+            Key::Char(',') if self.page == Page::Songs && self.gone => self.wish = Some(Wish::Restore),
             Key::Char(',') => self.travel(true),
             Key::Char('.') => self.travel(false),
             Key::Char(c @ ('z' | 'x' | 'Z' | 'X')) if self.page != Page::Stage => {
@@ -844,7 +928,7 @@ impl Studio {
     pub fn mute(&mut self, track: usize) {
         self.only = None;
         self.mutes ^= 1 << track;
-        self.orders.push(Order::Mutes(self.mutes));
+        self.commit(None);
     }
 
     /// `n` and `m` on what is chosen; as capitals, further.
@@ -870,6 +954,9 @@ impl Studio {
             Key::Left => self.step = round(self.step, -1, STEPS),
             Key::Right => self.step = round(self.step, 1, STEPS),
             Key::Up if self.top => (self.top, self.track) = (false, TRACKS - 1),
+            // Marked steps stay inside the pattern.
+            Key::Up if self.track == 0 && self.mark.is_some() => {}
+            Key::Down if self.track == TRACKS - 1 && self.mark.is_some() => {}
             Key::Up if self.track == 0 => self.top = true,
             Key::Up => self.track -= 1,
             Key::Down if self.top => (self.top, self.track) = (false, 0),
@@ -886,37 +973,13 @@ impl Studio {
                 self.commit(None);
             }
             Key::Backspace if self.top => {}
-            Key::Backspace => {
-                *self.here_mut() = Step::EMPTY;
-                self.commit(None);
-            }
+            Key::Backspace => self.clear_steps(),
             Key::Char('b') => self.detail = round(self.detail, 1, self.details()),
-            Key::Char('B') => self.detail = round(self.detail, -1, self.details()),
+            Key::Char('B') => self.mark_steps(),
             Key::Char('c') => self.toggle_write(),
             Key::Char('v') => self.toggle_hold(),
-            Key::Char('C') if self.top => {
-                self.copied_pattern = Some(alloc::boxed::Box::new(self.song.patterns[self.pattern as usize]));
-                self.say = "Copied the pattern. V puts it in another.".into();
-            }
-            Key::Char('V') if self.top => match &self.copied_pattern {
-                Some(p) => {
-                    self.song.patterns[self.pattern as usize] = **p;
-                    self.commit(None);
-                }
-                None => self.say = "C copies a pattern first.".into(),
-            },
-            Key::Char('C') => {
-                self.copied = Some((self.song.patterns[self.pattern as usize].tracks[self.track], self.track < DRUMS));
-                self.say = "Copied this track. V puts it elsewhere.".into();
-            }
-            Key::Char('V') => match &self.copied {
-                Some((line, drum)) if *drum == (self.track < DRUMS) => {
-                    self.song.patterns[self.pattern as usize].tracks[self.track] = *line;
-                    self.commit(None);
-                }
-                Some(_) => self.say = "Drums and notes don't mix.".into(),
-                None => self.say = "C copies a track first.".into(),
-            },
+            Key::Char('C') => self.copy_steps(),
+            Key::Char('V') => self.paste_steps(),
             _ => {}
         }
     }
@@ -952,30 +1015,41 @@ impl Studio {
 
     fn change_detail(&mut self, by: i32, far: bool) {
         self.detail = self.detail.min(self.details() - 1);
-        if !self.here().on() {
-            self.say = "Nothing on this step yet. Enter puts a sound here.".into();
+        let ((t0, t1), (s0, s1)) = self.block().unwrap_or(((self.track, self.track), (self.step, self.step)));
+        let (h, detail) = (self.song.head, self.detail);
+        let mut any = false;
+        for t in t0..=t1 {
+            let drum = t < DRUMS;
+            let pieces = if t == self.track { self.pieces() } else { self.song.pieces(&h.patches[t]) };
+            for s in self.song.patterns[self.pattern as usize].tracks[t][s0..=s1].iter_mut().filter(|s| s.on()) {
+                any = true;
+                match detail {
+                    0 if pieces > 1 => s.note = 60 + round((s.note as i32 - 60).rem_euclid(pieces as i32) as usize, by, pieces) as u8,
+                    0 if far => s.note = turned(s.note, 12 * by, LOW, HIGH),
+                    0 if drum => s.note = turned(s.note, by, LOW, HIGH),
+                    0 => s.note = next_note(s.note, by, h.root, h.scale),
+                    1 => s.loud = turned(s.loud, by * if far { 20 } else { 5 }, 5, 100),
+                    2 => s.long = turned(s.long, by * if far { 4 } else { 1 }, 1, 64),
+                    3 => s.roll = turned(s.roll, by, 1, 4),
+                    4 if !drum => s.slide = by > 0,
+                    5 if t == CHORDS => s.chord = round(s.chord as usize, by, CHORD_NAMES.len()) as u8,
+                    _ => {}
+                }
+            }
+        }
+        if !any {
+            self.say = "Nothing here yet. Enter puts a sound on this step.".into();
             return;
         }
-        let (h, detail, drum) = (self.song.head, self.detail, self.track < DRUMS);
-        let pieces = self.pieces();
-        let s = self.here_mut();
-        match detail {
-            0 if pieces > 1 => s.note = 60 + round((s.note as i32 - 60).rem_euclid(pieces as i32) as usize, by, pieces) as u8,
-            0 if far => s.note = turned(s.note, 12 * by, LOW, HIGH),
-            0 if drum => s.note = turned(s.note, by, LOW, HIGH),
-            0 => s.note = next_note(s.note, by, h.root, h.scale),
-            1 => s.loud = turned(s.loud, by * if far { 20 } else { 5 }, 5, 100),
-            2 => s.long = turned(s.long, by * if far { 4 } else { 1 }, 1, 64),
-            3 => s.roll = turned(s.roll, by, 1, 4),
-            4 => s.slide = by > 0,
-            _ => s.chord = round(s.chord as usize, by, CHORD_NAMES.len()) as u8,
+        let s = *self.here();
+        if s.on() {
+            self.last[self.track] = Step { held: [FREE; HELD], slide: false, roll: 1, ..s };
+            if detail != 2 && detail != 4 {
+                self.sound_here();
+            }
         }
-        let s = *s;
-        self.last[self.track] = Step { held: [FREE; HELD], slide: false, roll: 1, ..s };
-        if detail != 2 && detail != 4 {
-            self.sound_here();
-        }
-        self.commit(Some((detail as u8, self.track as u8, self.pattern << 4 | self.step as u8)));
+        let from = self.mark.map_or(0, |(s, t)| (1 + s + t * STEPS) as u8 | 128);
+        self.commit(Some((detail as u8 | from & 128, self.track as u8 | (from & 127) << 3, self.pattern << 4 | self.step as u8)));
     }
 
     fn sound_key(&mut self, key: Key) {
@@ -1328,57 +1402,7 @@ impl Studio {
                 (self.mutes, self.only) = (!(1 << t), Some((t, before)));
             }
         }
-        self.orders.push(Order::Mutes(self.mutes));
-    }
-
-    fn song_key(&mut self, key: Key) {
-        if let Some(i) = self.setting {
-            return self.setting_key(i, key);
-        }
-        let count = self.song.head.row_count as usize;
-        if let Some((by, far)) = Self::less_more(key) {
-            let r = &mut self.song.head.rows[self.row];
-            let column = self.column;
-            match column {
-                0 => r.pattern = round(r.pattern as usize, by * if far { 4 } else { 1 }, PATTERNS) as u8,
-                1 => r.times = turned(r.times, by, 1, 16),
-                2 => r.shift = (r.shift as i32 + by * if far { 12 } else { 1 }).clamp(-12, 12) as i8,
-                t => r.mutes ^= 1 << (t - 3),
-            }
-            self.pattern = self.song.head.rows[self.row].pattern;
-            return self.commit(if column < 3 { Some((60 + column as u8, self.row as u8, 0)) } else { None });
-        }
-        match key {
-            Key::Up if self.row == 0 => self.setting = Some(SETTINGS.len() - 2),
-            Key::Up => self.row -= 1,
-            Key::Down => self.row = (self.row + 1).min(count - 1),
-            Key::Left => self.column = round(self.column, -1, 3 + TRACKS),
-            Key::Right => self.column = round(self.column, 1, 3 + TRACKS),
-            Key::Enter if self.column >= 3 => {
-                self.song.head.rows[self.row].mutes ^= 1 << (self.column - 3);
-                self.commit(None);
-            }
-            Key::Enter if count == ROWS => self.say = "A song has room for 48 rows. This one is full.".into(),
-            Key::Enter => {
-                // The same again below, and the next pattern in it.
-                let mut r = self.song.head.rows[self.row];
-                r.pattern = (r.pattern + 1) % PATTERNS as u8;
-                self.song.head.rows.copy_within(self.row..ROWS - 1, self.row + 1);
-                self.song.head.row_count += 1;
-                self.row += 1;
-                self.song.head.rows[self.row] = r;
-                self.commit(None);
-            }
-            Key::Backspace if count == 1 => self.say = "A song needs one row.".into(),
-            Key::Backspace => {
-                self.song.head.rows.copy_within(self.row + 1..ROWS, self.row);
-                self.song.head.row_count -= 1;
-                self.row = self.row.min(count - 2);
-                self.commit(None);
-            }
-            _ => {}
-        }
-        self.pattern = self.song.head.rows[self.row].pattern;
+        self.commit(None);
     }
 
     fn setting_key(&mut self, i: usize, key: Key) {

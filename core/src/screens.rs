@@ -40,7 +40,7 @@ pub fn draw(s: &Studio, p: &mut Picture) {
     footer(s, p);
     if s.asking {
         let own = s.shelf.get(s.pick.wrapping_sub(SONGS.len() + 1)).map_or("this song", |n| n.as_str());
-        question(p, &format!("Delete {own}?"), "It can't be brought back.", "Enter: delete   Any other key: keep it");
+        question(p, &format!("Delete {own}?"), "A comma brings it back, if it comes next.", "Enter: delete   Any other key: keep it");
     }
     if let Some(name) = &s.naming {
         let a = question(p, "Name of the song", "", "Enter: keep it   F4: as it was");
@@ -78,7 +78,10 @@ fn header(s: &Studio, p: &mut Picture) {
     put(Bold, if s.playing() { "▶" } else { "■" });
     put(Small, &format!("{} bpm", h.tempo));
     if s.playing() && s.look.song && !s.checking {
-        put(Small, &format!("row {} of {}", s.look.row + 1, h.row_count));
+        let name = h.section_name(s.look.row as usize);
+        put(Small, &if name.is_empty() { format!("part {} of {}", s.look.row + 1, h.row_count) } else { name });
+    } else if s.page == Page::Song {
+        put(Small, &format!("{} parts, {}", h.row_count, time_text(s.song.seconds())));
     }
     if s.silent {
         put(Small, "no sound here");
@@ -117,6 +120,7 @@ fn footer(s: &Studio, p: &mut Picture) {
     }
     let hint = match s.page {
         _ if !s.say.is_empty() => s.say.as_str(),
+        Page::Beat if s.block().is_some() => "C: copy   n m: change   Backspace: empty   B: let go",
         Page::Beat if s.top => "Enter: into the pattern   C: copy   V: paste",
         Page::Beat if s.playing() => "Space: stop   Enter: step on or off   ?: all keys",
         Page::Beat => "Space: play   Enter: step on or off   ?: all keys",
@@ -126,7 +130,10 @@ fn footer(s: &Studio, p: &mut Picture) {
         Page::Tapes => "↑↓ choose   ←→ turn   letters: play   Enter: do it",
         Page::Song if s.setting == Some(0) => "Enter: type a name   ←→↑↓ move",
         Page::Song if s.setting.is_some() => "n m: less, more   ←→↑↓ move",
-        Page::Song => "n m: change   Enter: add a row   Backspace: remove",
+        Page::Song if s.stretch().is_some() => "C: copy   n m: change   Backspace: remove   B: let go",
+        Page::Song if s.row >= s.song.head.row_count as usize => "Enter: one more part   V: paste   F3: more songs",
+        Page::Song if s.top => "Enter: open it   b: next thing   n m: change   B: mark",
+        Page::Song => "Enter: on or off   n m: change   B: mark   F3: songs",
         Page::Songs => "Enter: open   Backspace: delete your own",
         Page::Mixer if s.fader >= TRACKS => "↑↓ turn   b: balance   c: sound check",
         Page::Mixer => "↑↓ level   n m: echo   v: only this   b: balance",
@@ -210,6 +217,18 @@ fn beat(s: &Studio, p: &mut Picture) {
         }
         if t == DRUMS - 1 {
             p.fill(area(LEFT, y + TALL - 1, 268, 1), Grey);
+        }
+    }
+    if let Some(((t0, t1), (s0, s1))) = s.block() {
+        // A row of dashes round what is marked.
+        let a = area(step_x(s0) - 1, GRID + t0 as i32 * TALL, step_x(s1) + 16 - step_x(s0) + 1, (t1 - t0 + 1) as i32 * TALL - 1);
+        for x in (a.x0..a.x1).filter(|x| x % 6 < 4) {
+            p.fill(area(x, a.y0 - 1, 1, 2), Dark);
+            p.fill(area(x, a.y1 - 1, 1, 2), Dark);
+        }
+        for y in (a.y0..a.y1).filter(|y| y % 6 < 4) {
+            p.fill(area(a.x0 - 1, y, 2, 1), Dark);
+            p.fill(area(a.x1 - 1, y, 2, 1), Dark);
         }
     }
     if !s.top {
@@ -671,16 +690,20 @@ fn making(p: &mut Picture, m: &Making) {
 
 fn time_text(seconds: u32) -> String { format!("{}:{:02}", seconds / 60, seconds % 60) }
 
+/// Parts of the song side by side, and lines of them: all 48 on one screen.
+const ACROSS: usize = 16;
+const PART: i32 = 17;
+
+fn part_x(i: usize) -> i32 { 52 + (i % ACROSS) as i32 * PART + (i % ACROSS) as i32 / 4 * 3 }
+
 fn song(s: &Studio, p: &mut Picture) {
     let (w, h) = p.size();
     let head = &s.song.head;
     for (i, name) in SETTINGS.iter().enumerate() {
-        let a = area(8 + i as i32 % 2 * 162, HEAD + 6 + i as i32 / 2 * 25, 158, 23);
+        let a = area(8 + i as i32 % 2 * 162, HEAD + 4 + i as i32 / 2 * 17, 158, 17);
         let on = s.setting == Some(i);
         if on {
             p.pill(a, Dark);
-        } else {
-            p.fill(area(a.x0 + 4, a.y1, 150, 1), Grey);
         }
         let ink = if on { Light } else { Dark };
         let value = match i {
@@ -693,67 +716,165 @@ fn song(s: &Studio, p: &mut Picture) {
             6 => ECHOES[head.echo as usize % ECHOES.len()].1.to_string(),
             _ => head.again.to_string(),
         };
-        p.text(a.x0 + 6, a.y0 + 8, Small, ink, name);
-        p.right(a.x1 - 6, a.y0 + 8, Bold, ink, &value);
+        p.text(a.x0 + 6, a.y0 + 5, Small, ink, name);
+        p.right(a.x1 - 6, a.y0 + 5, Bold, ink, &value);
     }
-    let y = HEAD + 116;
-    for (x, t) in [(10, "Row"), (42, "Pattern"), (90, "Times"), (130, "Higher")] {
-        p.text(x, y, Small, Dark, t);
-    }
-    let dot = |t: usize| 184 + t as i32 * 18 + (t >= DRUMS) as i32 * 4;
-    for t in 0..TRACKS {
-        p.middle(dot(t) + 6, y, Small, Dark, &(t + 1).to_string());
-    }
-    p.fill(area(8, y + 12, w - 16, 1), Dark);
-    let top = y + 16;
-    let bottom = h - FOOT - 38;
-    let fit = ((bottom - top) / 21).max(1) as usize;
+    let top = HEAD + 4 + 4 * 17 + 7;
+    let ask = h - FOOT - 59;
+    p.fill(area(8, top - 5, w - 16, 1), Grey);
     let count = head.row_count as usize;
-    let first = s.row.saturating_sub(fit / 2).min(count.saturating_sub(fit));
-    for i in first..count.min(first + fit) {
-        let r = head.rows[i];
-        let y = top + (i - first) as i32 * 21;
-        let here = i == s.row && s.setting.is_none();
-        let heard = s.playing() && s.look.song && s.look.row as usize == i;
-        if heard {
-            p.text(1, y + 7, Small, Dark, "▶");
-        }
-        p.text(12, y + 7, Small, Dark, &(i + 1).to_string());
-        let shift = match r.shift {
-            0 => "·".into(),
-            n if n > 0 => format!("+{n}"),
-            n => n.to_string(),
-        };
-        let fields = [(42, 34, Studio::pattern_label(r.pattern)), (90, 28, format!("x{}", r.times)), (130, 34, shift)];
-        for (k, (x, wide, t)) in fields.iter().enumerate() {
-            let on = here && s.column == k;
-            if on {
-                p.pill(area(*x - 5, y + 1, *wide + 4, 19), Dark);
+    // With the place after the last, where the song grows.
+    let lines = (count + 1).min(ROWS).div_ceil(ACROSS);
+    let room = (ask - 4 - top) / lines as i32;
+    let tall = ((room - 28) / TRACKS as i32).clamp(6, 22);
+    let on_grid = s.setting.is_none();
+    for line in 0..lines {
+        let y = top + line as i32 * room;
+        let lanes = y + 27;
+        // No names beside a line that only has the place to grow.
+        for t in (0..TRACKS).filter(|_| line * ACROSS < count) {
+            let y = lanes + t as i32 * tall;
+            let here = on_grid && !s.top && t == s.track && s.row / ACROSS == line;
+            if here {
+                p.pill(area(3, y, 47, tall), Dark);
             }
-            p.text(*x, y + 7, if k == 0 { Bold } else { Small }, if on { Light } else { Dark }, t);
-        }
-        if heard && r.times > 1 {
-            p.fill(area(90, y + 17, 24 * (s.look.time as i32 + 1).min(r.times as i32) / r.times as i32, 2), Dark);
-        }
-        for t in 0..TRACKS {
-            let a = area(dot(t), y + 4, 13, 13);
-            if r.mutes >> t & 1 == 0 {
-                p.pill(a, Dark);
-            } else {
-                p.fill(area(a.x0 + 5, a.y0 + 5, 3, 3), Dark);
-            }
-            if here && s.column == t + 3 {
-                p.frame(area(a.x0 - 2, a.y0 - 2, 17, 17), 1, Dark);
+            let ink = if here { Light } else { Dark };
+            let text = y + (tall - 7) / 2;
+            p.text(6, text, Small, ink, &(t + 1).to_string());
+            let x = p.text(14, text, Small, ink, TRACK_NAMES[t]);
+            if s.mutes >> t & 1 == 1 {
+                p.fill(area(6, text + 3, x - 6, 1), ink);
             }
         }
-        if here {
-            p.fill(area(8, y + 20, w - 16, 1), Grey);
+        for i in line * ACROSS..count.min((line + 1) * ACROSS) {
+            part(s, p, i, y, lanes, tall);
         }
     }
-    let t = format!("{} of {ROWS} rows, {} bars, {}", count, s.song.bars(), time_text(s.song.seconds()));
-    p.fill(area(8, bottom + 2, w - 16, 1), Dark);
-    p.text(10, bottom + 8, Small, Dark, &t);
-    p.right(w - 10, bottom + 8, Small, Dark, "F3: more songs");
+    let at = |i: usize| (part_x(i), top + (i / ACROSS) as i32 * room);
+    if count < ROWS {
+        let (x, y) = at(count);
+        for k in 0..8 {
+            p.fill(area(x + k * 2, y + 11, 1, 1), Dark);
+            p.fill(area(x + k * 2, y + 23, 1, 1), Dark);
+        }
+        p.middle(x + 8, y + 14, Bold, Dark, "+");
+    }
+    // The cursor, over everything.
+    if on_grid {
+        let (x, y) = at(s.row);
+        let a = if s.top || s.row == count { area(x - 2, y + 9, PART + 3, 17) } else { area(x - 2, y + 27 + s.track as i32 * tall - 1, PART + 3, tall + 1) };
+        p.frame(a.inside(-1), 1, Light);
+        p.frame(a, 2, Dark);
+        p.frame(a.inside(2), 1, Light);
+    }
+    // What the part is.
+    p.fill(area(8, ask, w - 16, 1), Dark);
+    if !on_grid || s.row >= count {
+        let t = if on_grid { "The end. Enter puts one more part here." } else { "↓ goes to the parts of the song." };
+        p.text(14, ask + 16, Small, Dark, t);
+        return;
+    }
+    let r = head.rows[s.row];
+    for (i, name) in ASKS.iter().enumerate() {
+        let value = match i {
+            0 => Studio::pattern_label(r.pattern),
+            1 => r.times.to_string(),
+            2 if r.shift > 0 => format!("+{}", r.shift),
+            2 => r.shift.to_string(),
+            _ if r.section == 0 => "goes on".into(),
+            _ => head.section_name(s.row),
+        };
+        let a = area(8 + i as i32 * 80, ask + 5, 77, 32);
+        let on = i == s.ask;
+        if on {
+            p.pill(a, Dark);
+        }
+        let ink = if on { Light } else { Dark };
+        p.text(a.x0 + 6, a.y0 + 5, Small, ink, name);
+        p.text(a.x0 + 6, a.y0 + 18, Bold, ink, &value);
+    }
+}
+
+/// One part of the song: its section if one begins, its pattern, how often, and
+/// every note of every track that plays, a dot wide.
+fn part(s: &Studio, p: &mut Picture, i: usize, y: i32, lanes: i32, tall: i32) {
+    let head = &s.song.head;
+    let (r, x) = (head.rows[i], part_x(i));
+    let (from, to) = head.section(i);
+    if i == from && r.section > 0 {
+        // As much of the name as fits over the section on this line.
+        let end = to.min(i / ACROSS * ACROSS + ACROSS - 1);
+        let (room, name) = (part_x(end) + PART - 5 - x, head.section_name(i));
+        let mut fits = name.as_str();
+        while Picture::width(fits, Bold) > room {
+            fits = &fits[..fits.len() - 1];
+        }
+        let done = p.text(x, y, Bold, Dark, fits);
+        if done + 4 < x + room {
+            p.fill(area(done + 4, y + 4, x + room - done - 4, 1), Dark);
+        }
+    } else if r.section == 0 && i % ACROSS == 0 && head.rows[from].section > 0 {
+        let end = to.min(i + ACROSS - 1);
+        p.fill(area(x, y + 4, part_x(end) + PART - 2 - x, 1), Dark);
+    }
+    let marked = s.stretch().is_some_and(|(a, b)| (a..=b).contains(&i));
+    let heard = s.playing() && s.look.song && s.look.row as usize == i;
+    let label = area(x, y + 10, 16, 13);
+    if marked || heard {
+        p.pill(label, Dark);
+    }
+    p.middle(x + 8, y + 13, Small, if marked || heard { Light } else { Dark }, &Studio::pattern_label(r.pattern));
+    if r.shift != 0 {
+        // Above or below the middle: higher or lower.
+        p.fill(area(x + 14, if r.shift > 0 { y + 9 } else { y + 21 }, 3, 3), Dark);
+    }
+    // A dash for every time it is played.
+    if r.times > 1 {
+        for k in 0..r.times as i32 {
+            let (a, b) = (k * 16 / r.times as i32, (k + 1) * 16 / r.times as i32);
+            p.fill(area(x + a, y + 24, (b - a - 1).max(1), 2), Dark);
+        }
+    }
+    for t in 0..TRACKS {
+        let a = area(x, lanes + t as i32 * tall, 16, tall - 1);
+        if r.mutes >> t & 1 == 1 {
+            p.fill(area(x + 7, (a.y0 + a.y1) / 2, 2, 1), Dark);
+            continue;
+        }
+        p.fill(a, Dark);
+        small_line(p, a, &s.song.patterns[r.pattern as usize % PATTERNS].tracks[t], t < DRUMS);
+    }
+    if marked {
+        p.frame(area(x - 1, lanes - 1, 18, tall * TRACKS as i32 + 1), 1, Dark);
+    }
+    if heard {
+        // How far it has come.
+        let done = (s.look.time as i32 * 16 + s.look.step as i32 + 1) / r.times.max(1) as i32;
+        p.fill(area(x, lanes + tall * TRACKS as i32, done.clamp(1, 16), 2), Dark);
+    }
+}
+
+/// A bar of one track, a dot to a step, light on dark.
+fn small_line(p: &mut Picture, a: Area, line: &Line, drum: bool) {
+    let h = a.y1 - a.y0;
+    let (low, high) = line.iter().filter(|s| s.on()).fold((HIGH, LOW), |(a, b), s| (a.min(s.note), b.max(s.note)));
+    let mut until = STEPS;
+    for (i, step) in line.iter().enumerate().rev().filter(|(_, s)| s.on()) {
+        let x = a.x0 + i as i32;
+        if drum {
+            let tall = 1 + step.loud as i32 * (h - 3) / 100;
+            p.fill(area(x, a.y1 - 1 - tall, 1, tall), Light);
+        } else {
+            let long = (step.long as usize).div_ceil(2).min(until - i).max(1) as i32;
+            let chord = CHORDS_ABOVE[step.chord as usize % CHORDS_ABOVE.len()].len() > 1;
+            let thick = if chord { (h / 2).max(3) } else { (h / 6).max(1) };
+            let y = a.y1 - 1 - thick - (step.note - low) as i32 * (h - 2 - thick) / (high - low).max(7) as i32;
+            // Two notes in a row need a gap to be two.
+            let gap = (i as i32 + long == until as i32 && long > 1) as i32;
+            p.fill(area(x, y, long - gap, thick), Light);
+        }
+        until = i;
+    }
 }
 
 fn songs(s: &Studio, p: &mut Picture) {
@@ -1073,7 +1194,7 @@ fn help(p: &mut Picture) {
     p.fill(area(0, 0, w, HEAD), Dark);
     p.text(10, 10, Bold, Light, "All keys");
     p.right(w - 10, 10, Small, Light, "Any key: back");
-    let lines: [(&str, &str); 26] = [
+    let lines: [(&str, &str); 31] = [
         ("space", "Play and stop"),
         ("a to l", "Play notes, low row"),
         ("q to p", "Play notes, high row. Drums: loud"),
@@ -1090,6 +1211,11 @@ fn help(p: &mut Picture) {
         ("n m", "Less, more. N M: a lot"),
         ("v", "Hold a step: knobs change only it"),
         ("C V", "Copy, paste a track or pattern"),
+        ("B", "Mark steps. Twice: the pattern"),
+        ("", "Song"),
+        ("Enter", "Track in or out. On top: open it"),
+        ("b", "Next thing about a part"),
+        ("B C V", "Mark, copy, paste parts"),
         ("", "Sound"),
         ("←→ ↑↓", "Choose a knob, turn it"),
         ("n m", "Turn it by one"),
@@ -1106,11 +1232,11 @@ fn help(p: &mut Picture) {
         if key.is_empty() {
             p.text(10, y + 4, Bold, Dark, what);
             p.fill(area(56, y + 8, w - 66, 1), Dark);
-            y += 20;
+            y += 17;
         } else {
             p.text(14, y, Bold, Dark, key);
             p.text(84, y, Small, Dark, what);
-            y += 17;
+            y += 14;
         }
     }
 }

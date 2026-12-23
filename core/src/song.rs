@@ -1,6 +1,8 @@
 //! A song: eight sounds, sixteen patterns of sixteen steps, and an order to
 //! play them in. Also how a song is written down and read back.
 
+use alloc::format;
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -164,10 +166,15 @@ pub struct Row {
     pub mutes: u8,
     /// Semitones, for everything but the drums.
     pub shift: i8,
+    /// Which of [`SECTIONS`] begins here. 0: the one before goes on.
+    pub section: u8,
 }
 
+/// What the sections of a song can be called.
+pub const SECTIONS: [&str; 10] = ["", "Intro", "Verse", "Chorus", "Bridge", "Build", "Break", "Drop", "Solo", "End"];
+
 impl Row {
-    pub const fn new(pattern: u8) -> Self { Row { pattern, times: 1, mutes: 0, shift: 0 } }
+    pub const fn new(pattern: u8) -> Self { Row { pattern, times: 1, mutes: 0, shift: 0, section: 0 } }
 }
 
 pub const NAME: usize = 18;
@@ -227,6 +234,26 @@ pub struct Head {
     pub patches: [Patch; TRACKS],
     pub rows: [Row; ROWS],
     pub row_count: u8,
+}
+
+impl Head {
+    /// First and last part of the section that `i` belongs to.
+    pub fn section(&self, i: usize) -> (usize, usize) {
+        let rows = &self.rows[..self.row_count as usize];
+        let i = i.min(rows.len() - 1);
+        let from = (0..=i).rev().find(|k| rows[*k].section > 0).unwrap_or(0);
+        let to = (i + 1..rows.len()).find(|k| rows[*k].section > 0).unwrap_or(rows.len()) - 1;
+        (from, to)
+    }
+
+    /// "Verse 2", or nothing if it has no name. Counted only if there is more than one.
+    pub fn section_name(&self, i: usize) -> String {
+        let from = self.section(i).0;
+        let which = self.rows[from].section;
+        let same = |n: usize| self.rows[..n].iter().filter(|r| r.section == which).count();
+        let name = SECTIONS[which as usize % SECTIONS.len()];
+        if which == 0 || same(self.row_count as usize) == 1 { name.into() } else { format!("{name} {}", same(from + 1)) }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -470,8 +497,8 @@ pub fn pitch(note: u8) -> i32 { note as i32 * SEMITONE }
 // ---- Written down ----
 
 /// Starts every saved song; the last byte is the version. 1 had no `push`,
-/// `low` and `high`, 2 no recordings.
-const MARK: [u8; 5] = *b"STUD\x03";
+/// `low` and `high`, 2 no recordings, 3 no sections.
+const MARK: [u8; 5] = *b"STUD\x04";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -530,6 +557,7 @@ impl Song {
         }
         out.extend([h.push, h.low, h.high]);
         h.tapes.iter().for_each(|t| out.extend(t.to_le_bytes()));
+        out.extend(h.rows[..h.row_count as usize].iter().map(|r| r.section));
         let s = sum(&out);
         out.extend(s.to_le_bytes());
         out
@@ -614,6 +642,12 @@ impl Song {
         if bytes[4] >= 3 {
             for t in &mut song.head.tapes {
                 *t = u32::from_le_bytes([r.byte(0, 255)?, r.byte(0, 255)?, r.byte(0, 255)?, r.byte(0, 255)?]);
+            }
+        }
+        if bytes[4] >= 4 {
+            let n = song.head.row_count as usize;
+            for row in &mut song.head.rows[..n] {
+                row.section = r.byte(0, SECTIONS.len() as u8 - 1)?;
             }
         }
         if r.0.is_empty() { Ok(song) } else { Err(Trouble::Damaged) }

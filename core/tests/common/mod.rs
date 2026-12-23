@@ -140,7 +140,7 @@ pub fn wild(d: &mut Dice) -> Song {
     }
     h.row_count = 1 + d.below(32) as u8;
     for r in &mut h.rows[..h.row_count as usize] {
-        *r = Row { pattern: d.below(16) as u8, times: 1 + d.below(4) as u8, mutes: d.below(256) as u8 & d.below(256) as u8, shift: d.below(25) as i8 - 12 };
+        *r = Row { pattern: d.below(16) as u8, times: 1 + d.below(4) as u8, mutes: d.below(256) as u8 & d.below(256) as u8, shift: d.below(25) as i8 - 12, section: d.below(10) as u8 };
     }
     for p in &mut s.patterns {
         for st in p.tracks.iter_mut().flatten() {

@@ -140,7 +140,7 @@ impl App {
         self.desk.studio.forget_making();
         self.desk.studio.conduct(&mut self.player.engine());
         self.player.engine().stop();
-        self.desk.save();
+        self.desk.close();
         if let Some(s) = &self.sound {
             s.rest();
         }

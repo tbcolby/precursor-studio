@@ -24,6 +24,8 @@ pub struct Score {
     lines: &'static [(&'static str, usize, &'static str)],
     /// Pattern, times, the tracks that play, semitones.
     rows: &'static [(&'static str, u8, &'static str, i8)],
+    /// Where each section begins, and its name.
+    sections: &'static [(usize, &'static str)],
 }
 
 /// A1 to D4.
@@ -128,7 +130,10 @@ impl Score {
         h.row_count = self.rows.len() as u8;
         for (to, (p, times, play, shift)) in h.rows.iter_mut().zip(self.rows) {
             let mutes = play.chars().enumerate().filter(|(_, c)| *c == '.').fold(0, |m, (i, _)| m | 1 << i);
-            *to = Row { pattern: pattern_at(p)? as u8, times: *times, mutes, shift: *shift };
+            *to = Row { pattern: pattern_at(p)? as u8, times: *times, mutes, shift: *shift, section: 0 };
+        }
+        for (at, name) in self.sections {
+            h.rows[*at].section = SECTIONS.iter().position(|s| s == name)? as u8;
         }
         for (names, track, text) in self.lines {
             let line = if *track < DRUMS { drums(text)? } else { notes(text)? };
@@ -236,6 +241,7 @@ const NIGHT_BUS: Score = Score {
         ("A3", 1, ".......1", 0),
         ("A4", 1, ".......1", 0),
     ],
+    sections: &[(0, "Intro"), (4, "Verse"), (8, "Chorus"), (12, "Verse"), (16, "Chorus"), (20, "Solo"), (24, "End")],
 };
 
 /// Four on the floor. Everything breathes with the kick.
@@ -325,6 +331,7 @@ const GLASS_STAIRS: Score = Score {
         ("A1", 1, "1.11.1..", 0),
         ("A2", 1, "1..1.1..", 0),
     ],
+    sections: &[(0, "Intro"), (2, "Build"), (6, "Verse"), (14, "Chorus"), (18, "Break"), (22, "Drop"), (30, "End")],
 };
 
 /// Machines at work. The bass has a knob of its own on many steps.
@@ -413,6 +420,7 @@ const TIN_ROBOTS: Score = Score {
         ("B4", 1, ALL, 0),
         ("A1", 2, "1.1.1...", 0),
     ],
+    sections: &[(0, "Intro"), (5, "Verse"), (9, "Chorus"), (13, "Verse"), (17, "Break"), (21, "Chorus")],
 };
 
 /// Nearly nothing, slowly.
@@ -490,6 +498,7 @@ const LOW_TIDE: Score = Score {
         ("C3", 1, "......11", 0),
         ("C4", 1, ".....1.1", 0),
     ],
+    sections: &[(0, "Intro"), (4, "Verse"), (8, "Chorus"), (12, "Bridge"), (16, "End")],
 };
 
 /// Two guitars that fit into each other's gaps.
@@ -578,6 +587,7 @@ const MARKET_DAY: Score = Score {
         ("C3", 1, ALL, 2),
         ("C4", 1, ALL, 2),
     ],
+    sections: &[(0, "Intro"), (4, "Verse"), (8, "Chorus"), (12, "Verse"), (16, "Break"), (20, "Solo"), (24, "End")],
 };
 
 /// Fast drums under slow chords.
@@ -691,4 +701,5 @@ const LAST_TRAIN: Score = Score {
         ("D3", 1, ".......1", 0),
         ("D4", 1, ".......1", 0),
     ],
+    sections: &[(0, "Intro"), (4, "Build"), (8, "Verse"), (12, "Chorus"), (16, "Drop"), (20, "Break"), (24, "Chorus")],
 };

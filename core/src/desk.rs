@@ -11,7 +11,7 @@ use precursor_appkit_core::keys::Key;
 use crate::engine::Engine;
 use crate::song::{Name, Song, Trouble, TAPES};
 use crate::songs::SONGS;
-use crate::studio::{Action, Home, Studio, Wish};
+use crate::studio::{Action, Home, Page, Studio, Wish};
 use crate::tape::Tape;
 
 /// Milliseconds between two ticks.
@@ -58,11 +58,22 @@ pub struct Desk<S: Shelf> {
     again: u32,
     /// The volume as it is stored.
     volume: u8,
+    /// Deleted, but still there until the page is left.
+    gone: Option<String>,
+    /// The song that was open before.
+    former: Option<Place>,
+}
+
+/// Where a song can be opened again.
+enum Place {
+    Given(u8),
+    New,
+    Own(String),
 }
 
 impl<S: Shelf> Desk<S> {
     pub fn new(shelf: S) -> Self {
-        let mut d = Desk { studio: Studio::new(), shelf, keys: Vec::new(), reels: Vec::new(), open: None, idle: PAUSE, again: 0, volume: 0 };
+        let mut d = Desk { studio: Studio::new(), shelf, keys: Vec::new(), reels: Vec::new(), open: None, idle: PAUSE, again: 0, volume: 0, gone: None, former: None };
         if let Ok(Some([v])) = d.shelf.read(VOLUME).as_ref().map(|b| b.as_deref()) {
             d.studio.set_volume(*v);
         }
@@ -79,6 +90,7 @@ impl<S: Shelf> Desk<S> {
                 }
             }
         }
+        d.studio.forget_former();
         d
     }
 
@@ -89,7 +101,7 @@ impl<S: Shelf> Desk<S> {
             return;
         };
         self.reels = keys.iter().filter(|k| k.starts_with("tape.")).cloned().collect();
-        keys.retain(|k| k.starts_with("song."));
+        keys.retain(|k| k.starts_with("song.") && self.gone.as_ref() != Some(k));
         keys.sort();
         let name = |k: &String| match self.shelf.read(k) {
             Ok(Some(b)) => match Song::name_in(&b) {
@@ -110,10 +122,20 @@ impl<S: Shelf> Desk<S> {
         if self.open.as_ref().is_some_and(|k| !self.keys.contains(k)) {
             self.open = None;
             self.studio.open(SONGS[0].song(), Home::Given(0));
+            self.studio.forget_former();
         }
     }
 
-    fn open_own(&mut self, key: &str) -> Result<(), &'static str> {
+    /// Where the open song is.
+    fn place(&self) -> Place {
+        match (&self.open, self.studio.home) {
+            (Some(k), _) => Place::Own(k.clone()),
+            (None, Home::Given(i)) => Place::Given(i),
+            _ => Place::New,
+        }
+    }
+
+    fn read_own(&self, key: &str) -> Result<(Song, bool), &'static str> {
         let bytes = self.shelf.read(key).ok().flatten().ok_or("That song can't be read now. It is left alone.")?;
         match Song::from_bytes(&bytes) {
             Ok(mut song) => {
@@ -127,16 +149,67 @@ impl<S: Shelf> Desk<S> {
                         lost |= song.tapes[i].is_none();
                     }
                 }
-                self.studio.open(song, Home::Own);
-                self.open = Some(key.into());
-                if lost {
-                    self.studio.say = "A recording can't be read now. It stays where it is.".into();
-                }
-                Ok(())
+                Ok((song, lost))
             }
             Err(Trouble::Newer) => Err("That song needs a newer Studio. It is left alone."),
             Err(Trouble::Damaged) => Err("That song is damaged. It is left as it is."),
         }
+    }
+
+    fn open_own(&mut self, key: &str) -> Result<(), &'static str> {
+        let (song, lost) = self.read_own(key)?;
+        self.studio.open(song, Home::Own);
+        self.opened(key, lost);
+        Ok(())
+    }
+
+    fn opened(&mut self, key: &str, lost: bool) {
+        self.open = Some(key.into());
+        if lost {
+            self.studio.say = "A recording can't be read now. It stays where it is.".into();
+        }
+    }
+
+    /// Undo and "do it again" can lead to the song that was open before.
+    fn back_to_former(&mut self) {
+        let Some(place) = self.former.take() else { return };
+        let left = self.place();
+        match &place {
+            Place::Given(i) => {
+                self.studio.reopen(SONGS[*i as usize].song(), Home::Given(*i));
+                self.open = None;
+                self.remember(&format!("given.{i}"));
+            }
+            Place::New => {
+                self.studio.reopen(Song::blank("New song"), Home::New);
+                self.open = None;
+            }
+            Place::Own(key) => match self.read_own(key) {
+                Ok((song, lost)) => {
+                    self.studio.reopen(song, Home::Own);
+                    self.opened(key, lost);
+                    self.remember(key);
+                }
+                Err(t) => {
+                    self.studio.say = t.into();
+                    self.former = Some(place);
+                    return;
+                }
+            },
+        }
+        self.former = Some(left);
+    }
+
+    /// Now the deleted song really goes.
+    fn finish_delete(&mut self) {
+        self.studio.gone = false;
+        let Some(key) = self.gone.take() else { return };
+        if self.shelf.delete(&key).is_err() {
+            self.list();
+            self.studio.say = "Couldn't delete that song. It is still there.".into();
+            return;
+        }
+        self.sweep(&key, &[]);
     }
 
     pub fn on_key(&mut self, key: Key) -> Action {
@@ -145,32 +218,47 @@ impl<S: Shelf> Desk<S> {
         if let Some(w) = self.studio.take_wish() {
             self.grant(w);
         }
+        if self.studio.page != Page::Songs {
+            self.finish_delete();
+        }
         action
     }
 
     fn grant(&mut self, w: Wish) {
         if let Wish::Delete(i) = w {
             let Some(key) = self.keys.get(i).cloned() else { return };
-            if self.shelf.delete(&key).is_err() {
-                self.studio.say = "Couldn't delete it. It is still there.".into();
-                return;
-            }
-            self.sweep(&key, &[]);
+            self.finish_delete();
             if self.open.as_ref() == Some(&key) {
+                self.save();
                 self.open = None;
                 self.studio.open(SONGS[0].song(), Home::Given(0));
-                self.studio.page = crate::studio::Page::Songs;
+                self.studio.page = Page::Songs;
                 self.remember("given.0");
+                self.studio.forget_former();
             }
+            if matches!(&self.former, Some(Place::Own(k)) if *k == key) {
+                self.studio.forget_former();
+            }
+            self.gone = Some(key);
+            self.studio.gone = true;
             self.list();
-            self.studio.say = "Deleted.".into();
+            self.studio.say = "Deleted. A comma brings it back.".into();
+            return;
+        }
+        if w == Wish::Restore {
+            self.studio.gone = false;
+            self.gone = None;
+            self.list();
+            self.studio.say = "It is back.".into();
             return;
         }
         // Never open one song over the unsaved changes of another.
         if self.studio.changed() && !self.save() {
             return;
         }
+        let left = self.place();
         match w {
+            Wish::Former => return self.back_to_former(),
             Wish::Given(i) => {
                 self.studio.open(SONGS[i].song(), Home::Given(i as u8));
                 self.studio.say = SONGS[i].about.into();
@@ -186,11 +274,15 @@ impl<S: Shelf> Desk<S> {
                 let Some(key) = self.keys.get(i).cloned() else { return };
                 match self.open_own(&key) {
                     Ok(()) => self.remember(&key),
-                    Err(t) => self.studio.say = t.into(),
+                    Err(t) => {
+                        self.studio.say = t.into();
+                        return;
+                    }
                 }
             }
-            Wish::Delete(_) => {}
+            Wish::Delete(_) | Wish::Restore => return,
         }
+        self.former = Some(left);
     }
 
     /// Losing this is no great harm, so nobody needs to hear of it.
@@ -278,6 +370,12 @@ impl<S: Shelf> Desk<S> {
         self.list();
         self.studio.say = say;
         true
+    }
+
+    /// The app is left: nothing stays undecided.
+    pub fn close(&mut self) {
+        self.finish_delete();
+        self.save();
     }
 
     /// Delete the recordings of this song but for these. If that fails they only take room.

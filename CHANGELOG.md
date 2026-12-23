@@ -1,5 +1,17 @@
 # Changes
 
+## 0.4.0: Arrange
+
+- **The whole song on one screen.** F3 now shows every part side by side, up to 48, with all eight tracks under each other and every note as a dot. Black is playing, white is silent.
+- **Sections have names**: intro, verse, chorus, bridge, build, break, drop, solo, end. Studio counts them: the second verse is Verse 2. While the song plays, the top line says where you are.
+- **The same keys as on the Beat page.** Arrows move, Enter takes a track in or out, `b` goes to the next thing about a part, `n` `m` change it. On top of a part, Enter opens its pattern.
+- **Mark, copy, paste.** `B` begins to mark and the arrows stretch it. `B` twice marks the whole section, or the whole pattern on the Beat page. `C` copies and steps behind it, `V` pastes, Backspace removes: `B` `B` `C` `V` and the chorus comes twice. On the Beat page `V` moves on by itself, so one beat fills the bar with three presses.
+- `n` `m` and Enter work on everything that is marked: a whole chorus goes two notes higher at once.
+- **Undo reaches everything**: silenced tracks, a song opened by mistake (it goes back to the other one, with its history as long as nothing was changed here), and a deleted song, as long as you stay on the list.
+- Trying one of the six songs and undoing it all no longer leaves a copy on the shelf.
+- `B` used to go back one thing about a step. It marks now; `b` goes round.
+- The six songs have their sections named. Older songs open as they are, without names.
+
 ## 0.3.0: Record
 
 - **The microphone is an instrument.** Press F2 twice, choose "Record the microphone" and sing. It starts by itself at the first sound and stops after a second of silence, evens out the loudness, and finds the pitch: the letters then play it in tune, whatever note you sang.
