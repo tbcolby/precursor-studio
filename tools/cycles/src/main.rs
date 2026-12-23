@@ -239,9 +239,9 @@ fn main() {
             m.mem[to..to + n].copy_from_slice(&elf[from..from + n]);
         }
     }
-    const NAMES: [&str; 12] = [
-        "Night bus", "Glass stairs", "Tin robots", "Low tide", "Market day", "Last train", "eight Drums", "eight Noises", "eight Waves", "eight Bells",
-        "eight Strings", "eight Tapes",
+    const NAMES: [&str; 17] = [
+        "Night bus", "Glass stairs", "Tin robots", "Low tide", "Market day", "Last train", "Paper boats", "eight Drums", "eight Skins", "eight Noises",
+        "eight Waves", "eight Organs", "eight Voices", "eight Bells", "eight Strings", "eight Guitars", "eight Tapes",
     ];
     println!("cycles a sample                 mean   most (in one block of 256)");
     let (mut which, mut start, mut blocks) = (0, (0, 0), vec![]);

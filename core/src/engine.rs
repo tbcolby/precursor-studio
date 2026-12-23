@@ -6,6 +6,7 @@
 
 use crate::math::*;
 use crate::song::*;
+use crate::space::{Reel, Room};
 use crate::tape::{self, Take};
 use crate::voice::*;
 
@@ -104,6 +105,8 @@ pub struct Engine {
     slow: i32,
     master: Filter,
     swept: i32,
+    hall: Room,
+    reel: Reel,
     dc: (i32, i32),
     // The tone of the whole, and the limiter, which works two milliseconds behind
     // so that it sees what comes.
@@ -170,6 +173,8 @@ impl Engine {
             slow: 0,
             master: Filter::default(),
             swept: 0,
+            hall: Room::new(),
+            reel: Reel::new(),
             dc: (0, 0),
             low: 0,
             high: 0,
@@ -211,6 +216,8 @@ impl Engine {
         (self.step, self.until, self.time, self.next) = (0, 0, 0, None);
         self.tricks = [false; 3];
         self.skip = None;
+        self.hall.clear(self.song.head.room);
+        self.reel.clear(self.song.head.tape);
         (self.low, self.high, self.ahead, self.room, self.gain) = (0, 0, [0; BLOCK], ONE, ONE);
         // What sounded until now fades from where it was.
         self.tail = if self.quiet() { 0 } else { self.last };
@@ -240,6 +247,7 @@ impl Engine {
     pub fn hush(&mut self) {
         self.stop();
         self.line.fill(0);
+        self.hall.clear(self.song.head.room);
     }
 
     pub fn playing(&self) -> bool { self.playing }
@@ -481,6 +489,7 @@ impl Engine {
         let mut mix = [0i32; BLOCK];
         let mut under = [0i32; BLOCK];
         let mut send = [0i32; BLOCK];
+        let mut hall = [0i32; BLOCK];
         let mut buf = [0i32; BLOCK];
         let mut any = false;
         let throw = self.tricks[Trick::Throw as usize];
@@ -507,6 +516,11 @@ impl Engine {
             let share = k * k * 3; // of 32768
             let to = if t < DRUMS { &mut mix } else { &mut under };
             to.iter_mut().zip(&buf).for_each(|(to, x)| *to += x);
+            // Kick and bass hardly go into the room: it would only boom.
+            if self.song.head.room > 0 {
+                let less = [3, 0, 1, 0, 3, 0, 0, 0][t];
+                hall.iter_mut().zip(&buf).for_each(|(to, x)| *to += x >> less);
+            }
             if share > 0 {
                 send.iter_mut().zip(&buf).for_each(|(to, x)| *to += (x * (share >> 5)) >> 10);
             }
@@ -529,6 +543,7 @@ impl Engine {
             self.line[self.at] = write.clamp(-32767, 32767) as i16;
             self.at = (self.at + 1) % ECHO;
             under[i] += part(clean, self.echo);
+            hall[i] += part(clean, self.echo) >> 1;
         }
         if (to - self.echo).abs() < 64 {
             self.echo = to;
@@ -536,6 +551,8 @@ impl Engine {
         if self.echo == 0 {
             self.late = want;
         }
+
+        self.hall.block(self.song.head.room, &hall, &mut under);
 
         // Together, through the sweep, and never past the edge.
         let by = (press - self.ducked) / BLOCK as i32;
@@ -567,8 +584,12 @@ impl Engine {
                 self.high += ((x << 8) - self.high) >> 1;
                 x += part(self.low >> 8, low) + part(x - (self.high >> 8), high);
             }
-            now[i] = ((x as i64 * push as i64) >> 13) as i32;
-            most = most.max(now[i].abs());
+            now[i] = x;
+        }
+        self.reel.block(h.tape, any, &mut now);
+        for x in &mut now {
+            *x = ((*x as i64 * push as i64) >> 13) as i32;
+            most = most.max(x.abs());
         }
         // The limiter only ever turns the whole down, in a straight line across a
         // block, and early enough. Then it lets go slowly. Nothing is bent.

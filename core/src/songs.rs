@@ -1,4 +1,4 @@
-//! The six songs that come with it, and how they are written down.
+//! The songs that come with it, and how they are written down.
 //!
 //! Drums are sixteen signs: `X` loud, `x` normal, `o` soft, `2` `3` `4` that many
 //! hits, `.` nothing. Notes are sixteen words: `A2` a note, `-` hold it one step
@@ -19,6 +19,8 @@ pub struct Score {
     duck: u8,
     echo: u8,
     again: u8,
+    room: u8,
+    tape: u8,
     patches: [Patch; TRACKS],
     /// Patterns (as in the song screen: A1 to D4), track, notes.
     lines: &'static [(&'static str, usize, &'static str)],
@@ -127,6 +129,7 @@ impl Score {
         let h = &mut song.head;
         (h.tempo, h.swing, h.root, h.scale) = (self.tempo, self.swing, self.root, self.scale);
         (h.duck, h.echo, h.again, h.patches) = (self.duck, self.echo, self.again, self.patches);
+        (h.room, h.tape) = (self.room, self.tape);
         h.row_count = self.rows.len() as u8;
         for (to, (p, times, play, shift)) in h.rows.iter_mut().zip(self.rows) {
             let mutes = play.chars().enumerate().filter(|(_, c)| *c == '.').fold(0, |m, (i, _)| m | 1 << i);
@@ -149,7 +152,7 @@ impl Score {
 
 const ALL: &str = "11111111";
 
-pub const SONGS: [Score; 6] = [NIGHT_BUS, GLASS_STAIRS, TIN_ROBOTS, LOW_TIDE, MARKET_DAY, LAST_TRAIN];
+pub const SONGS: [Score; 7] = [NIGHT_BUS, GLASS_STAIRS, TIN_ROBOTS, LOW_TIDE, MARKET_DAY, LAST_TRAIN, PAPER_BOATS];
 
 /// Slow, late and warm. The chords leave their lowest note to the bass.
 const NIGHT_BUS: Score = Score {
@@ -162,6 +165,8 @@ const NIGHT_BUS: Score = Score {
     duck: 45,
     echo: 2,
     again: 42,
+    room: 0,
+    tape: 0,
     patches: [KICK, SNARE, HAT, RIM, ROUND_BASS, PLUCK, SOFT_LEAD, KEYS],
     lines: &[
         ("A1 A3 B1 B3 C1 C3", 0, "X......x..x....."),
@@ -255,6 +260,8 @@ const GLASS_STAIRS: Score = Score {
     duck: 82,
     echo: 2,
     again: 52,
+    room: 0,
+    tape: 0,
     patches: [DEEP, CLAP, HAT, SHAKER, BASS, BELL, REED, STAB],
     lines: &[
         ("A1 A2 A3 A4 B1 B2 B3 B4 C1 C2 C3", 0, "X...X...X...X..."),
@@ -345,6 +352,8 @@ const TIN_ROBOTS: Score = Score {
     duck: 40,
     echo: 1,
     again: 38,
+    room: 0,
+    tape: 0,
     patches: [KICK, CLAP, HAT, TOM, ACID, REED, BLOCK, STAB],
     lines: &[
         ("A1 A3 B1 B3 C1 C3", 0, "X.....x...X....."),
@@ -434,6 +443,8 @@ const LOW_TIDE: Score = Score {
     duck: 20,
     echo: 4,
     again: 62,
+    room: 0,
+    tape: 0,
     patches: [SOFT_KICK, BRUSH, SHAKER, RIDE, UPRIGHT, BELL, PLUCK, CHOIR],
     lines: &[
         ("A1 A2 A3 A4 B1 B2 B3 B4", 0, "x.........o....."),
@@ -512,6 +523,8 @@ const MARKET_DAY: Score = Score {
     duck: 15,
     echo: 1,
     again: 22,
+    room: 0,
+    tape: 0,
     patches: [SOFT_KICK, RIM, SHAKER, BLOCK, UPRIGHT, PLUCK, FLUTE, PLUCK],
     lines: &[
         ("A1 A2 A3 B1 B2 B3 C1 C2 C3", 0, "X..x....X..x...."),
@@ -601,6 +614,8 @@ const LAST_TRAIN: Score = Score {
     duck: 50,
     echo: 4,
     again: 48,
+    room: 0,
+    tape: 0,
     patches: [KICK, SNARE, HAT, RIDE, BASS, BELL, REED, CHOIR],
     lines: &[
         ("A1 A3 B1 B3 C1 C3", 0, "X.........X....."),
@@ -702,4 +717,87 @@ const LAST_TRAIN: Score = Score {
         ("D4", 1, ".......1", 0),
     ],
     sections: &[(0, "Intro"), (4, "Build"), (8, "Verse"), (12, "Chorus"), (16, "Drop"), (20, "Break"), (24, "Chorus")],
+};
+
+/// Everything here is new in 0.5: an organ, a guitar, skins, a room, an old tape,
+/// and somebody who sings. The number after `/s` is the vowel.
+const PAPER_BOATS: Score = Score {
+    name: "Paper boats",
+    about: "Somebody sings in a chapel, 76",
+    tempo: 76,
+    swing: 20,
+    root: 0,
+    scale: 1,
+    duck: 10,
+    echo: 3,
+    again: 24,
+    room: 62,
+    tape: 30,
+    patches: [BIG_DRUM, WIRES, SHAKER, CONGA, UPRIGHT, SINGER, NYLON, CHAPEL],
+    lines: &[
+        ("A1 A2 A3 B1 B2 B3", 0, "X.......x.x....."),
+        ("A4 B4", 0, "X.......x.x..x.."),
+        ("A1 A2 A3 B1 B2 B3", 1, "....X.......X..o"),
+        ("A4 B4", 1, "....X.......X.oo"),
+        ("A1 A2 A3 A4 B1 B2 B3 B4", 2, "x.o.x.o.x.o.x.oo"),
+        ("A1 A3 B1 B3", 3, "..o..xo...o..x.."),
+        ("A2 A4 B2 B4", 3, "..o..xo..x.x..xx"),
+        // C, Am, F, G
+        ("A1 B2", 4, "C2! - - - - - . . G2 - - - C2 - . ."),
+        ("A2", 4, "A1! - - - - - . . E2 - - - A1 - . ."),
+        ("A3 B1", 4, "F2! - - - - - . . C2 - - - F2 - . ."),
+        ("A4 B4", 4, "G2! - - - - - . . D2 - - - B1 - . ."),
+        ("B3", 4, "D2! - - - - - . . A2 - - - D2 - . ."),
+        ("A1 B2", 7, "C4:M - - - - - - - - - - - - - - -"),
+        ("A2", 7, "A3:m - - - - - - - - - - - - - - -"),
+        ("A3 B1", 7, "C4:M5 - - - - - - - - - - - - - - -"),
+        ("A4 B4", 7, "B3:M3 - - - - - - - - - - - - - - -"),
+        ("B3", 7, "D4:m - - - - - - - - - - - - - - -"),
+        ("A1 B2", 6, "C4 . G4 . E4 . G4 . C5 . G4 . E4 . G4 ."),
+        ("A2", 6, "A3 . E4 . C4 . E4 . A4 . E4 . C4 . E4 ."),
+        ("A3 B1", 6, "F3 . C4 . A3 . C4 . F4 . C4 . A3 . C4 ."),
+        ("A4 B4", 6, "G3 . D4 . B3 . D4 . G4 . D4 . B3 . D4 ."),
+        ("B3", 6, "D4 . A4 . F4 . A4 . D5 . A4 . F4 . A4 ."),
+        ("A1", 5, "E4 - - - G4/s25 - - - C5 - - - B4/s75 - A4 -"),
+        ("A2", 5, "A4 - - - - - C5/s25 - A4 - - - G4/s75 - - -"),
+        ("A3", 5, "F4/s25 - - - A4 - - - C5/s100 - - - A4 - - -"),
+        ("A4", 5, "B4 - - - - - D5/s75 - G4/s25 - - - - - . ."),
+        ("B1", 5, "C5!/s100 - - - A4/s75 - - - F4 - A4 - C5/s25 - - -"),
+        ("B2", 5, "E5! - - - - - D5/s75 - C5/s25 - - - G4/s0 - - -"),
+        ("B3", 5, "D5! - - - F5/s100 - - - E5/s75 - D5 - A4/s25 - - -"),
+        ("B4", 5, "B4/s75 - - - - - - - D5 - - - G4/s0 - - -"),
+    ],
+    rows: &[
+        ("A1", 1, ".......1", 0),
+        ("A2", 1, "......11", 0),
+        ("A3", 1, "..1...11", 0),
+        ("A4", 1, "..1...11", 0),
+        ("A1", 1, "..1.1111", 0),
+        ("A2", 1, "..1.1111", 0),
+        ("A3", 1, "..111111", 0),
+        ("A4", 1, "..111111", 0),
+        ("B1", 1, ALL, 0),
+        ("B2", 1, ALL, 0),
+        ("B3", 1, ALL, 0),
+        ("B4", 1, ALL, 0),
+        ("A1", 1, "1.111111", 0),
+        ("A2", 1, "1.111111", 0),
+        ("A3", 1, "1.111111", 0),
+        ("A4", 1, ALL, 0),
+        ("B1", 1, ALL, 0),
+        ("B2", 1, ALL, 0),
+        ("B3", 1, ALL, 0),
+        ("B4", 1, ALL, 0),
+        // Only the voice and the organ.
+        ("A1", 1, ".....1.1", 0),
+        ("A2", 1, ".....1.1", 0),
+        ("A3", 1, ".....111", 0),
+        ("A4", 1, ".1...111", 0),
+        ("B1", 1, ALL, 2),
+        ("B2", 1, ALL, 2),
+        ("B3", 1, ALL, 2),
+        ("B4", 1, ALL, 2),
+        ("A1", 1, ".....111", 2),
+    ],
+    sections: &[(0, "Intro"), (4, "Verse"), (8, "Chorus"), (12, "Verse"), (16, "Chorus"), (20, "Break"), (24, "Chorus"), (28, "End")],
 };

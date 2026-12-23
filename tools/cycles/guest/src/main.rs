@@ -40,6 +40,7 @@ const BLOCKS: usize = 125;
 /// Every sound at its most expensive, all eight at once, nothing ever quiet.
 fn worst(machine: Machine) -> Song {
     let mut s = Song::blank("worst");
+    (s.head.room, s.head.tape) = (100, 100);
     for p in &mut s.head.patches {
         *p = Patch::new(machine, [58, 60, 60, 60, 60, 60, 70, 50, 0, 100, 100, 100, 60, 60, 60, 80]);
     }

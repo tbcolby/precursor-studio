@@ -3,6 +3,7 @@ mod common;
 use common::*;
 use studio_core::kit;
 use studio_core::song::*;
+use studio_core::voice::Note;
 
 fn plain(machine: Machine, own: [u8; 4]) -> Patch {
     let mut k = [0; 16];
@@ -30,6 +31,9 @@ fn in_tune() {
         ("bell", plain(Machine::Fm, [54, 40, 0, 30])),
         ("bright string", plain(Machine::String, [100, 90, 20, 0])),
         ("dull string", plain(Machine::String, [20, 90, 20, 0])),
+        ("organ", plain(Machine::Organ, [75, 50, 0, 0])),
+        ("voice", plain(Machine::Sing, [50, 50, 50, 0])),
+        ("guitar", plain(Machine::Guitar, [60, 90, 50, 0])),
     ];
     for (name, p) in sounds {
         let worst = (FIRST..=LAST).map(|n| (cents_off(&lab, &p, n), n)).max_by(|a, b| a.0.abs().total_cmp(&b.0.abs())).unwrap();
@@ -53,6 +57,12 @@ fn no_whistles() {
                 list.push((format!("bell {} {deep} {rough}", studio_core::voice::ratio(r).1), plain(Machine::Fm, [r, deep, 0, rough]), part));
             }
         }
+    }
+    for pipes in [0, 25, 60, 100] {
+        list.push((format!("organ {pipes}"), plain(Machine::Organ, [pipes, 100, 0, 0]), 0.5));
+    }
+    for vowel in [0, 50, 100] {
+        list.push((format!("voice {vowel}"), plain(Machine::Sing, [vowel, vowel, 0, 0]), 1.0));
     }
     let mut bad = vec![];
     for (name, p, part) in &list {
@@ -130,6 +140,9 @@ fn kit_levels() {
         ("ride", kit::RIDE, 60), ("block", kit::BLOCK, 72), ("bass", kit::BASS, 36), ("acid", kit::ACID, 36), ("round bass", kit::ROUND_BASS, 36),
         ("upright", kit::UPRIGHT, 36), ("pluck", kit::PLUCK, 64), ("soft lead", kit::SOFT_LEAD, 72), ("reed", kit::REED, 72), ("bell", kit::BELL, 72),
         ("keys", kit::KEYS, 60), ("pad", kit::PAD, 60), ("organ", kit::ORGAN, 60), ("stab", kit::STAB, 60), ("choir", kit::CHOIR, 60), ("flute", kit::FLUTE, 72),
+        ("big drum", kit::BIG_DRUM, 60), ("wires", kit::WIRES, 60), ("floor tom", kit::FLOOR_TOM, 60), ("conga", kit::CONGA, 60), ("bongo", kit::BONGO, 60),
+        ("kettle", kit::KETTLE, 60), ("chapel", kit::CHAPEL, 60), ("smoke", kit::SMOKE, 60), ("full organ", kit::FULL_ORGAN, 60), ("singer", kit::SINGER, 67),
+        ("child", kit::CHILD, 72), ("giant", kit::GIANT, 40), ("wah", kit::WAH, 60), ("nylon", kit::NYLON, 60), ("steel", kit::STEEL, 60), ("harp", kit::HARP, 60),
     ] {
         let x = lab.play(&p, note(n, 500), 4000);
         let peak = x.iter().map(|v| v.abs()).max().unwrap();
@@ -137,4 +150,81 @@ fn kit_levels() {
         println!("{name:10} peak {peak:6}  loudest 50 ms {:6.1} dB", 20.0 * (loud / 32768.0).log10());
         assert!((2400..30000).contains(&peak), "{name}: {peak}");
     }
+}
+
+/// How strong a stretch of sound is between two frequencies.
+fn between(x: &[i32], low: f64, high: f64) -> f64 {
+    let s = spectrum(&x.iter().map(|v| *v as f64).collect::<Vec<_>>());
+    let bin = |hz: f64| (hz * x.len() as f64 / 8000.0) as usize;
+    db(s[bin(low)..bin(high)].iter().sum::<f64>())
+}
+
+/// Each vowel has its humps where a mouth has them, whatever the note is.
+#[test]
+fn vowels_are_vowels() {
+    let lab = Lab::new();
+    // The two lowest humps of each vowel, from tables of measured voices.
+    let humps = [(325.0, 700.0), (450.0, 800.0), (700.0, 1100.0), (430.0, 1750.0), (290.0, 2000.0)];
+    for (i, (one, two)) in humps.into_iter().enumerate() {
+        let knob = i as u8 * 25;
+        let p = plain(Machine::Sing, [knob, knob, 50, 100]);
+        for n in [45, 52] {
+            let x = lab.play(&p, note(n, 4000), 4000 + 16384);
+            let near = |f: f64| between(&x[4000..], f * 0.87, f * 1.15) - db(f * 0.28);
+            let (a, b) = (near(one), near(two));
+            // The valley above the second one, or between them if they are apart.
+            let valley = if two / one > 3.0 { near((one * two).sqrt()) } else { near(two * 1.5) };
+            println!("{} at {n}: {a:.0} {b:.0}, valley {valley:.0}", studio_core::voice::VOWEL_NAMES[i]);
+            assert!(a > valley + 6.0 && b > valley + 3.0);
+        }
+    }
+    // "Before" is heard at the start and gone after a third of a second.
+    let (oo, ee) = (plain(Machine::Sing, [0, 0, 50, 0]), plain(Machine::Sing, [100, 100, 50, 0]));
+    let weee = plain(Machine::Sing, [100, 0, 50, 0]);
+    let bright = |x: &[i32]| between(x, 1700.0, 2400.0) - between(x, 200.0, 800.0);
+    let play = |p: &Patch| lab.play(p, note(45, 4000), 8000);
+    let (oo, ee, weee) = (play(&oo), play(&ee), play(&weee));
+    assert!(bright(&weee[64..576]) < bright(&ee[64..576]) - 6.0);
+    assert!((bright(&weee[3000..3000 + 4096]) - bright(&ee[3000..3000 + 4096])).abs() < 1.0);
+    assert!(bright(&oo[3000..3000 + 4096]) < bright(&ee[3000..3000 + 4096]) - 10.0);
+}
+
+/// A skin rings with its own tones, the lowest longest; wires hiss over it; the
+/// place that is hit decides which tones there are.
+#[test]
+fn skins_are_skins() {
+    let lab = Lab::new();
+    let play = |k: [u8; 4]| {
+        let mut p = kit::FLOOR_TOM;
+        p.knobs[..4].copy_from_slice(&k);
+        lab.play(&p, note(60, 100), 8192)
+    };
+    let base = hz(24.0 + 46.0 * 0.48);
+    let (middle, edge, wires) = (play([46, 0, 20, 0]), play([46, 100, 20, 0]), play([46, 0, 20, 80]));
+    let tone = |x: &[i32], ratio: f64| between(x, base * ratio * 0.94, base * ratio * 1.06);
+    assert!(tone(&edge[..4096], 1.593) > tone(&middle[..4096], 1.593) + 12.0);
+    // Late in the note only the lowest one is left.
+    let late = tone(&edge[4096..], 1.0) - tone(&edge[4096..], 2.65);
+    let early = tone(&edge[..4096], 1.0) - tone(&edge[..4096], 2.65);
+    assert!(late > early + 6.0, "{early} {late}");
+    assert!(between(&wires[..4096], 2000.0, 3900.0) > between(&middle[..4096], 2000.0, 3900.0) + 12.0);
+}
+
+/// Strummed, the strings of a guitar start one after another, down and then up.
+#[test]
+fn a_guitar_is_strummed() {
+    let lab = Lab::new();
+    let chord = |p: &Patch, seed| {
+        let mut v = studio_core::voice::Voice::new(4);
+        v.start(&Note { above: &[0, 4, 7, 12], ..note(48, 1000) }, p, seed);
+        lab.go_on(&mut v, p, 8192)
+    };
+    let mut p = kit::HARP;
+    p.knobs[2] = 0;
+    let (down, up) = (chord(&p, 2), chord(&p, 3));
+    let first = |x: &[i32], n: f64| between(&x[..512], hz(n) * 0.95, hz(n) * 1.05);
+    assert!(first(&down, 48.0) > first(&up, 48.0) + 10.0);
+    p.knobs[3] = 0;
+    let together = chord(&p, 2);
+    assert!(first(&together, 55.0) > first(&down, 55.0) + 10.0);
 }

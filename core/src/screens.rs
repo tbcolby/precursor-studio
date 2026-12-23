@@ -11,7 +11,7 @@ use crate::picture::{area, Area, Face, Ink, Picture};
 use crate::song::*;
 use crate::songs::SONGS;
 use crate::studio::*;
-use crate::voice::{kind, ratio, Kind};
+use crate::voice::{kind, ratio, Kind, VOWEL_NAMES};
 
 use Face::{Big, Bold, Huge, Small};
 use Ink::{Dark, Flip, Grey, Light, Mist};
@@ -432,6 +432,10 @@ fn reading(patch: &Patch, k: usize) -> String {
             SHAPES[(at + 50) / 100].into()
         }
         (Machine::Fm, 0) => ratio(v).1.into(),
+        (Machine::Skin, 1) => ["middle", "between", "edge"][(v as usize + 16) / 39].into(),
+        (Machine::Organ, 0) => ["flute", "jazz", "gospel", "church", "full"][(v as usize + 12) / 25].into(),
+        (Machine::Sing, 0 | 1) => VOWEL_NAMES[(v as usize + 12) / 25].into(),
+        (Machine::Sing, 2) => ["child", "small", "grown", "large", "giant"][(v as usize + 12) / 25].into(),
         (Machine::Tape(_), 0 | 1) => format!("{v}%"),
         (Machine::Tape(_), 2) if v >= 90 => "hits".into(),
         (Machine::Tape(_), 2) => cuts_text(v, CUTS[(v as usize + 10) / 20]),
@@ -474,14 +478,17 @@ fn sound(s: &Studio, p: &mut Picture) {
     // One or two waves close up, and the whole note.
     let y = HEAD + 46;
     let (close, whole) = (area(10, y, 114, 92), area(130, y, w - 140, 92));
-    for (a, t) in [(close, "close up"), (whole, "the whole note")] {
+    let sings = patch.machine == Machine::Sing;
+    for (a, t) in [(close, if sings { VOWEL_NAMES[(sung(s, &patch) as usize + 12) / 25] } else { "close up" }), (whole, "the whole note")] {
         p.pill(a, Dark);
         p.text(a.x0 + 7, a.y0 + 6, Small, Light, t);
     }
     let mid = y + 54;
     let most = |v: &[(i16, i16)]| v.iter().map(|x| (x.0 as i32).max(-(x.1 as i32))).max().unwrap_or(0).max(600);
     let half = s.close.len() / 2;
-    if half > 0 {
+    if sings {
+        mouth(s, p, sung(s, &patch), (close.x0 + 57, mid));
+    } else if half > 0 {
         let one = |i: usize| s.close[i].0 as i32 + s.close[i].1 as i32;
         // Begin where the wave goes up through the middle, so that it stands still.
         let from = (1..half).find(|i| one(*i - 1) <= 0 && one(*i) > 0).unwrap_or(0);
@@ -512,7 +519,7 @@ fn sound(s: &Studio, p: &mut Picture) {
         let ink = if on { Light } else { Dark };
         dial(p, a.x0 + 18, a.y0 + 33, 13, patch.knobs[k], ink);
         p.text(a.x0 + 6, a.y0 + 5, Small, ink, patch.name(k));
-        p.text(a.x0 + 35, a.y0 + 30, if k == knob::WOBBLE || k == 0 { Small } else { Bold }, ink, &reading(&patch, k));
+        p.text(a.x0 + 35, a.y0 + 30, if k == knob::WOBBLE || k <= 2 && patch.machine != Machine::Drum { Small } else { Bold }, ink, &reading(&patch, k));
         if s.here().held(k).is_some() {
             p.fill(area(a.x1 - 11, a.y0 + 5, 6, 6), ink);
         }
@@ -526,6 +533,36 @@ fn sound(s: &Studio, p: &mut Picture) {
         "Letters play it. z x: lower, higher.".into()
     };
     p.text(10, y, if s.hold { Bold } else { Small }, Dark, &t);
+}
+
+/// The vowel to show: of the note that is heard, or of the knob.
+fn sung(s: &Studio, patch: &Patch) -> u8 {
+    let line = &s.song.patterns[s.look.pattern as usize % PATTERNS].tracks[s.track];
+    let heard = if s.playing() { line[..=s.look.step as usize % STEPS].iter().rev().find(|n| n.on()) } else { None };
+    heard.and_then(|n| n.held(0)).unwrap_or(patch.knobs[0]).min(100)
+}
+
+/// A mouth that says it, as wide open as the track is loud.
+fn mouth(s: &Studio, p: &mut Picture, vowel: u8, (x, y): (i32, i32)) {
+    /// How wide and how high, for each of the five.
+    const LIPS: [(i32, i32); 5] = [(12, 11), (17, 19), (27, 27), (36, 17), (43, 10)];
+    let (at, mix) = (vowel as usize / 25, vowel as i32 % 25);
+    let (a, b) = (LIPS[at], LIPS[(at + 1).min(4)]);
+    let wide = a.0 + (b.0 - a.0) * mix / 25;
+    let open = if s.playing() { (s.meters[s.track] as i32 * 2).min(256) } else { 256 };
+    let high = (a.1 + (b.1 - a.1) * mix / 25) * open / 256;
+    let mut oval = |rx: i32, ry: i32, ink| {
+        for dy in -ry..=ry {
+            let half = crate::math::isqrt((rx * rx * (ry * ry - dy * dy)) as u64) as i32 / ry.max(1);
+            p.fill(area(x - half, y + dy, half * 2 + 1, 1), ink);
+        }
+    };
+    oval(wide + 7, high + 6, Light);
+    oval(wide, high.max(1), Dark);
+    // Teeth show when the lips are drawn wide.
+    if wide > 24 && high > 6 {
+        p.fill(area(x - wide * 2 / 3, y - high + 3, wide * 4 / 3, high / 3), Light);
+    }
 }
 
 fn dial(p: &mut Picture, x: i32, y: i32, r: i32, v: u8, ink: Ink) {
@@ -947,29 +984,29 @@ fn mixer(s: &Studio, p: &mut Picture) {
     p.text(8, whole, Bold, Dark, "The whole mix");
     p.fill(area(92, whole + 4, 236, 1), Dark);
     let head = &s.song.head;
-    for (i, (name, v)) in WHOLE.into_iter().zip([head.push, head.low, head.high, s.volume]).enumerate() {
-        let x = 8 + i as i32 * 60;
+    for (i, (name, v)) in WHOLE.into_iter().zip([head.push, head.low, head.high, head.room, head.tape, s.volume]).enumerate() {
+        let x = 6 + i as i32 * 44;
         if s.fader == TRACKS + i {
-            p.pill(area(x, whole + 12, 56, 74), Dark);
+            p.pill(area(x, whole + 12, 42, 74), Dark);
         }
         let ink = if s.fader == TRACKS + i { Light } else { Dark };
-        p.middle(x + 28, whole + 18, Small, ink, name);
-        dial(p, x + 28, whole + 48, 17, v, ink);
+        p.middle(x + 21, whole + 18, Small, ink, name);
+        dial(p, x + 21, whole + 48, 16, v, ink);
         // Around the middle where the middle is "as it is".
         let value = if i < 3 && v != 50 { format!("{:+}", v as i32 - 50) } else if i < 3 { "0".into() } else { v.to_string() };
-        p.middle(x + 28, whole + 73, Small, ink, &value);
+        p.middle(x + 21, whole + 73, Small, ink, &value);
     }
     // How far the limiter holds it down: 1 dB a light.
-    p.text(252, whole + 18, Small, Dark, "Held back");
+    p.text(274, whole + 18, Small, Dark, "Held back");
     let db = s.squeeze as i32 * 6 / METER;
     for i in 0..10 {
-        let a = area(252 + i * 8, whole + 34, 5, 22);
+        let a = area(274 + i * 5, whole + 34, 4, 22);
         p.frame(a, 1, if i < db { Dark } else { Mist });
         if i < db {
             p.fill(a, Dark);
         }
     }
-    p.text(252, whole + 73, Small, Dark, &if db == 0 { "nothing".to_string() } else { format!("{db} dB") });
+    p.text(274, whole + 73, Small, Dark, &if db == 0 { "nothing".to_string() } else { format!("{db} dB") });
 }
 
 // ---- The sound check ----

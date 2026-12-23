@@ -137,8 +137,8 @@ pub const DETAILS: [&str; 6] = ["Note", "Loud", "Long", "Hits", "Slide", "Chord"
 /// The settings above the rows of a song.
 pub const SETTINGS: [&str; 8] = ["Name", "Tempo", "Key", "Scale", "Swing", "Kick push", "Echo time", "Echo back"];
 
-/// The four dials at the end of the mixer, after the tracks.
-pub const WHOLE: [&str; 4] = ["Loud", "Low", "High", "Volume"];
+/// The dials at the end of the mixer, after the tracks.
+pub const WHOLE: [&str; 6] = ["Loud", "Low", "High", "Room", "Tape", "Volume"];
 
 /// How loud each track is when a mix sounds right, as [`Engine::loud_was`] counts,
 /// taken from the songs that come with it. Only the distances matter.
@@ -1087,7 +1087,8 @@ impl Studio {
             0 => {
                 let now = kit::ALL.iter().position(|k| k.1 == self.song.head.patches[track]);
                 let next = match now {
-                    Some(i) => round(i, by.signum(), kit::ALL.len()),
+                    // A capital goes seven on.
+                    Some(i) => round(i, by.signum() * if by.abs() == 20 { 7 } else { 1 }, kit::ALL.len()),
                     // From a sound of one's own: the first that suits the track.
                     None => kit::ALL.iter().position(|k| k.1 == kit::START[track]).unwrap_or(0),
                 };
@@ -1096,7 +1097,7 @@ impl Studio {
             }
             1 => {
                 let p = &mut self.song.head.patches[track];
-                // The five, then the recordings there are.
+                // Those that need none, then the recordings there are.
                 let reels = (0..TAPES).filter(|i| self.song.head.tapes[*i] != 0).map(|i| Machine::Tape(i as u8));
                 let all: Vec<Machine> = Machine::ALL.into_iter().chain(reels).collect();
                 let at = all.iter().position(|m| *m == p.machine).unwrap_or(0);
@@ -1383,10 +1384,12 @@ impl Studio {
             Some(0) => &mut h.push,
             Some(1) => &mut h.low,
             Some(2) => &mut h.high,
+            Some(3) => &mut h.room,
+            Some(4) => &mut h.tape,
             Some(_) => &mut self.volume,
         };
         *k = turned(*k, step, 0, 100);
-        if self.fader == TRACKS + 3 {
+        if self.fader == TRACKS + WHOLE.len() - 1 {
             return self.orders.push(Order::Volume(self.volume));
         }
         self.commit(Some((120 + level as u8, self.fader as u8, 0)));
@@ -1468,7 +1471,7 @@ impl Studio {
             Key::Enter if self.pick == SONGS.len() => self.wish = Some(Wish::New),
             Key::Enter => self.wish = Some(Wish::Open(self.pick - SONGS.len() - 1)),
             Key::Backspace if self.pick > SONGS.len() => self.asking = true,
-            Key::Backspace => self.say = "The six songs stay. Your own can be deleted.".into(),
+            Key::Backspace => self.say = "These songs stay. Your own can be deleted.".into(),
             _ => {}
         }
     }

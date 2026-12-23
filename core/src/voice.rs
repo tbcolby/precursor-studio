@@ -150,12 +150,16 @@ impl Set {
         let k = &knobs;
         Set {
             // A drum may hit within a block. A tuned note that did would click.
-            attack: ((1 << 30) / blocks(k[knob::ATTACK]).max(if matches!(machine, Machine::Drum | Machine::Noise | Machine::Tape(_)) { 256 } else { 384 })) << 8,
+            attack: ((1 << 30) / blocks(k[knob::ATTACK]).max(if machine.struck() || matches!(machine, Machine::Tape(_)) { 256 } else { 384 })) << 8,
             decay: fade(blocks(k[knob::DECAY])),
             release: fade(blocks(k[knob::RELEASE]).max(800)),
             // The bending envelope has a knob of its own.
             own: fade(match machine {
                 Machine::Drum => blocks(part(k[2], 55)),
+                // How long the mouth takes, how long an organ pings, how fast a skin gives way.
+                Machine::Sing => blocks(50),
+                Machine::Organ => blocks(58),
+                Machine::Skin => blocks(34),
                 Machine::Fm if k[2] > 0 => blocks(100 - part(k[2], 65)),
                 _ => 1 << 24,
             }),
@@ -238,6 +242,8 @@ pub struct Voice {
     fresh: bool,
     osc: [Osc; NOTES],
     filter: Filter,
+    /// Throat and nose of a voice, or the wood of a guitar.
+    mouth: [Filter; 3],
     noise: Noise,
     claps: u8,
     until_clap: i32,
@@ -270,6 +276,7 @@ impl Voice {
             fresh: true,
             osc: [Osc::default(); NOTES],
             filter: Filter::default(),
+            mouth: [Filter::default(); 3],
             noise: Noise::new(1),
             claps: 0,
             until_clap: 0,
@@ -307,7 +314,7 @@ impl Voice {
     }
 
     pub fn start(&mut self, n: &Note, patch: &Patch, seed: u32) {
-        let slide = n.slide && self.stage != Stage::Off && patch.machine != Machine::Drum && patch.machine != Machine::Noise;
+        let slide = n.slide && self.stage != Stage::Off && !patch.machine.struck();
         self.stopped = false;
         self.target = n.pitch;
         self.left = n.blocks.max(1);
@@ -327,6 +334,7 @@ impl Voice {
         self.lfo = 0;
         self.fresh = true;
         self.filter = Filter::default();
+        self.mouth = [Filter::default(); 3];
         self.noise = Noise::new(seed);
         self.set = Set::default();
         let k = patch.with(&n.held);
@@ -338,12 +346,22 @@ impl Voice {
             *o = Osc { a: from, b: from.wrapping_add(if i == 0 { 0 } else { 0x3000_0000 }), c: from, ..Osc::default() };
         }
         if patch.machine == Machine::String {
-            self.pluck(&k);
+            self.osc.iter_mut().for_each(|o| o.c = 0);
+            self.pluck(&k, k[2]);
+        }
+        if patch.machine == Machine::Guitar {
+            self.pluck(&k, 34);
+            // The hand goes down, and up the next time.
+            let n = self.above.len();
+            for i in 0..n {
+                let turn = if seed % 2 == 0 { i } else { n - 1 - i };
+                self.osc[i].c = turn as u32 * k[3] as u32 / 5;
+            }
         }
     }
 
     /// Pull the strings aside and let go.
-    fn pluck(&mut self, k: &[u8; KNOBS]) {
+    fn pluck(&mut self, k: &[u8; KNOBS], from_end: u8) {
         for i in 0..self.above.len() {
             let line = &mut self.strings[i * STRING..(i + 1) * STRING];
             line.fill(0);
@@ -359,8 +377,8 @@ impl Voice {
                 total += low;
             }
             // Plucked away from the end: a comb takes some overtones out.
-            let gap = (len * k[2] as usize / 200).max(1);
-            if k[2] > 0 {
+            let gap = (len * from_end as usize / 200).max(1);
+            if from_end > 0 {
                 for j in (gap..len).rev() {
                     let d = line[j - gap];
                     total -= line[j];
@@ -420,7 +438,7 @@ impl Voice {
         let set = self.set;
         let k = &k;
         // Envelopes.
-        let drum = matches!(machine, Machine::Drum | Machine::Noise);
+        let drum = machine.struck();
         // A recording that is played to its end doesn't care how long the note is.
         let to_end = matches!(machine, Machine::Tape(_)) && matches!(way(k[3]), Way::Once | Way::Back);
         if self.left > 0 {
@@ -476,7 +494,14 @@ impl Voice {
             Machine::Noise => self.metal(k, t, out),
             Machine::Wave => self.wave(k, t, pitch, out),
             Machine::Fm => self.fm(k, t, pitch, bend, out),
-            Machine::String => self.string(k, out),
+            Machine::String => self.string(k, k[3], out),
+            Machine::Skin => self.skin(k, t, bend, out),
+            Machine::Organ => self.organ(k, t, pitch, bend, out),
+            Machine::Sing => self.sing(k, t, pitch, bend, out),
+            Machine::Guitar => {
+                self.string(k, 0, out);
+                self.wood(k[2], out);
+            }
             Machine::Tape(_) => over = tape.is_none_or(|tape| self.tape(k, tape, pitch, out)),
         }
 
@@ -635,15 +660,20 @@ impl Voice {
         self.depth = want;
     }
 
-    fn string(&mut self, k: &[u8; KNOBS], out: &mut Buf) {
+    fn string(&mut self, k: &[u8; KNOBS], breath: u8, out: &mut Buf) {
         let n = self.above.len();
         let share = CROWD[n - 1];
         // How long the lowest overtone takes to halve, in samples.
         let ring = if self.stage == Stage::Release { blocks(k[knob::RELEASE]).max(1200) } else { blocks(40 + part(k[1], 60)) };
-        let breath = k[3] as i32;
+        let breath = breath as i32;
         for i in 0..n {
             let s = string_step(self.pitch + self.above[i] as i32 * SEMITONE);
             let o = &mut self.osc[i];
+            if o.c > 0 {
+                // The hand isn't there yet.
+                o.c -= 1;
+                continue;
+            }
             if o.turn.made_for != (s, k[0], ring) {
                 o.turn = Loop::new(s, k[0], ring);
             }
@@ -671,7 +701,160 @@ impl Voice {
     }
 }
 
+/// The tones of a round skin, in 256ths of the lowest, and how strong each is when
+/// it is hit in the middle and at the edge, of 128.
+const SKIN: [(u32, i32, i32); 6] = [(256, 128, 60), (408, 0, 100), (547, 0, 84), (588, 74, 30), (679, 0, 66), (747, 34, 50)];
+
+/// Five registrations of nine pipes: which overtone of the note an octave below,
+/// and how strong each is.
+const PIPES: [u32; 9] = [1, 3, 2, 4, 6, 8, 10, 12, 16];
+const STOPS: [[i32; 9]; 5] =
+    [[0, 0, 8, 2, 0, 0, 0, 0, 0], [8, 8, 8, 0, 0, 0, 0, 0, 0], [6, 4, 8, 6, 0, 3, 0, 0, 3], [2, 0, 8, 7, 3, 6, 0, 3, 5], [8, 8, 8, 8, 8, 8, 8, 8, 8]];
+
+/// oo, oh, ah, eh, ee: where the three humps are, as pitches, and how strong the
+/// upper two against a wave whose overtones get weaker as they go up. Of 256.
+const VOWELS: [([i32; 3], [i32; 2]); 5] = [
+    ([16323, 19722, 25416], [87, 36]),
+    ([17764, 20314, 25907], [128, 128]),
+    ([19722, 21724, 25370], [202, 230]),
+    ([17562, 23782, 25536], [261, 307]),
+    ([15821, 24371, 26022], [315, 358]),
+];
+pub const VOWEL_NAMES: [&str; 5] = ["oo", "oh", "ah", "eh", "ee"];
+
 impl Voice {
+    fn skin(&mut self, k: &[u8; KNOBS], t: &Tables, bend: i32, out: &mut Buf) {
+        // Hit hard, a skin is tighter for a moment.
+        let give = (((bend >> 15) as i64 * self.loud as i64) >> 16) as i32 * 3 / 128;
+        let base = (24 << 8) + k[0] as i32 * 48 * SEMITONE / 100 + self.pitch - 60 * SEMITONE + give;
+        let (edge, stick) = (k[1] as i32, k[2] as i32);
+        let first = step_of(base.min(90 * SEMITONE)) >> 8;
+        // The higher a tone, the sooner it is gone.
+        let e = if self.stage == Stage::Attack { 32767 } else { self.env >> 15 };
+        let mut left = 32768;
+        let mut p = [self.osc[0].a, self.osc[0].b, self.osc[0].c, self.osc[1].a, self.osc[1].b, self.osc[1].c];
+        for (i, (p, (at, middle, side))) in p.iter_mut().zip(SKIN).enumerate() {
+            let strong = (middle * (100 - edge) + side * edge) / 100;
+            let strong = if i == 0 { strong } else { strong * (40 + stick) / 100 };
+            let by = first * at;
+            if strong > 0 && by < 2_093_796_556 {
+                for x in out.iter_mut() {
+                    *p = p.wrapping_add(by);
+                    *x += (((t.sin(*p) * strong) >> 8) * left) >> 15;
+                }
+            }
+            left = (left * e) >> 15;
+        }
+        [self.osc[0].a, self.osc[0].b, self.osc[0].c, self.osc[1].a, self.osc[1].b, self.osc[1].c] = p;
+        // The stick itself: a few thousandths of a second.
+        if self.fresh {
+            (self.fresh, self.depth) = (false, stick * 200);
+        }
+        let wires = k[3] as i32;
+        if self.depth > 32 || wires > 0 {
+            for x in out.iter_mut() {
+                let n = self.noise.sample();
+                // Only the high end of it: what is left is wire and wood.
+                let sharp = (n - self.osc[2].last) / 2;
+                self.osc[2].last = n;
+                *x += ((n * self.depth) >> 16) + ((sharp * wires) >> 6);
+            }
+            self.depth = self.depth * 3 / 5;
+        }
+    }
+
+    fn organ(&mut self, k: &[u8; KNOBS], t: &Tables, pitch: i32, bend: i32, out: &mut Buf) {
+        let n = self.above.len();
+        // Which pipes.
+        let place = k[0].min(100) as usize * 4;
+        let (at, mix) = (place / 100, (place % 100) as i32);
+        let next = STOPS[(at + 1).min(4)];
+        let ping = ((bend >> 15) * k[2] as i32) >> 9; // of 6400
+        let mut strong = [0i32; 9];
+        let mut power = 0;
+        for i in 0..9 {
+            let s = STOPS[at][i] * (100 - mix) + next[i] * mix;
+            strong[i] = if i > 2 { s * (10 + k[1] as i32) / 60 } else { s };
+            power += (strong[i] * strong[i]) as u64;
+        }
+        let share = CROWD[n - 1] * 160 / isqrt(power).max(1) as i32;
+        strong[3] += ping / 5;
+        strong[4] += ping / 8;
+        // A speaker that turns: nearer and further, higher and lower, slow or fast.
+        let spin = k[3] as i32;
+        let turn = t.sin(self.osc[0].c);
+        if spin > 0 {
+            self.osc[0].c = self.osc[0].c.wrapping_add(wobble_step(38 + (spin * 45 / 100) as u8) << 4);
+        }
+        let deep = spin.min(25);
+        let pitch = pitch + ((turn * deep) >> 14);
+        let near = 256 + ((t.sin(self.osc[0].c.wrapping_add(1 << 30)) * deep) >> 13);
+        for (o, above) in self.osc[..n].iter_mut().zip(self.above) {
+            let s = step_of(pitch + (*above as i32 - 12) * SEMITONE);
+            for (h, strong) in PIPES.into_iter().zip(strong) {
+                if strong == 0 || s as u64 * h as u64 > 2_093_796_556 {
+                    continue;
+                }
+                let strong = (((strong * share) >> 7) * near) >> 8;
+                let (mut p, by) = (o.a.wrapping_mul(h), s * h);
+                for x in out.iter_mut() {
+                    p = p.wrapping_add(by);
+                    *x += (t.sin(p) * strong) >> 9;
+                }
+            }
+            o.a = o.a.wrapping_add(s.wrapping_mul(BLOCK as u32));
+        }
+    }
+
+    fn sing(&mut self, k: &[u8; KNOBS], t: &Tables, pitch: i32, bend: i32, out: &mut Buf) {
+        let n = self.above.len();
+        let share = CROWD[n - 1];
+        for (o, above) in self.osc[..n].iter_mut().zip(self.above) {
+            let s = step_of(pitch + *above as i32 * SEMITONE);
+            let wave = t.wave(2, s);
+            for x in out.iter_mut() {
+                o.a = o.a.wrapping_add(s);
+                *x += (wave.at(o.a) * share) >> 7;
+            }
+        }
+        let breath = k[3] as i32;
+        if breath > 0 {
+            for x in out.iter_mut() {
+                *x = *x * (140 - breath) / 140 + ((self.noise.sample() * breath) >> 9);
+            }
+        }
+        // The mouth goes from the vowel before to this one.
+        let open = k[0] as i32 * 256 + (k[1] as i32 - k[0] as i32) * (bend >> 22);
+        let place = open.clamp(0, 25600) * 4 / 100;
+        let (at, mix) = ((place >> 8) as usize, place & 255);
+        let (one, two) = (VOWELS[at], VOWELS[(at + 1).min(4)]);
+        let between = |a: i32, b: i32| a + (((b - a) * mix) >> 8);
+        // A larger head sounds lower.
+        let size = (50 - k[2] as i32) * SEMITONE / 6;
+        let f: [Bend; 3] = core::array::from_fn(|i| Bend::new(between(one.0[i], two.0[i]) + size, [92, 96, 98][i]));
+        let (g1, g2) = (between(one.1[0], two.1[0]), between(one.1[1], two.1[1]));
+        for x in out.iter_mut() {
+            let v = *x;
+            let a = self.mouth[0].run(v, &f[0]).1;
+            let b = self.mouth[1].run(v, &f[1]).1;
+            let c = self.mouth[2].run(v, &f[2]).1;
+            *x = a * 2 + ((b * g1 + c * g2) >> 7) + (v >> 4);
+        }
+    }
+
+    /// The box of a guitar: two of its tones answer to whatever the strings do.
+    fn wood(&mut self, much: u8, out: &mut Buf) {
+        if much == 0 {
+            return;
+        }
+        let much = much as i32;
+        let (air, top) = (Bend::new(45 * SEMITONE, 72), Bend::new(56 * SEMITONE + 128, 78));
+        for x in out.iter_mut() {
+            let box_ = self.mouth[0].run(*x, &air).1 + self.mouth[1].run(*x, &top).1;
+            *x += ((box_ * much) >> 6) - ((*x * much) >> 9);
+        }
+    }
+
     /// Where in the recording it is.
     pub fn place(&self) -> usize { if self.fresh || self.stage == Stage::Off { usize::MAX } else { (self.osc[0].a >> 16) as usize } }
 

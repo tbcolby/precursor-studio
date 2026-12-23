@@ -30,6 +30,14 @@ pub const SHAKER: Patch = p(Noise, [70, 0, 0, 0], [84, 20, 50, 100], [22, 40, 0,
 pub const RIDE: Patch = p(Noise, [82, 80, 0, 0], [70, 0, 50, 100], [0, 72, 0, 20], [50, 30, 10, 76]);
 pub const BLOCK: Patch = p(Fm, [38, 40, 90, 0], [30, 0, 50, 100], [0, 40, 0, 30], [50, 30, 26, 78]);
 
+// Real drums: a skin, a stick, and wires below it.
+pub const BIG_DRUM: Patch = p(Skin, [34, 12, 40, 0], [100, 0, 50, 0], [0, 48, 0, 20], [50, 30, 0, 84]);
+pub const WIRES: Patch = p(Skin, [58, 46, 50, 44], [100, 0, 50, 0], [0, 48, 0, 20], [50, 30, 0, 80]);
+pub const FLOOR_TOM: Patch = p(Skin, [46, 50, 34, 0], [100, 0, 50, 0], [0, 62, 0, 20], [50, 30, 0, 80]);
+pub const CONGA: Patch = p(Skin, [66, 66, 46, 0], [100, 0, 50, 0], [0, 50, 0, 20], [50, 30, 0, 80]);
+pub const BONGO: Patch = p(Skin, [82, 58, 70, 0], [100, 0, 50, 0], [0, 42, 0, 20], [50, 30, 0, 80]);
+pub const KETTLE: Patch = p(Skin, [44, 88, 16, 0], [100, 0, 50, 0], [0, 80, 0, 20], [50, 30, 10, 82]);
+
 pub const BASS: Patch = p(Wave, [38, 10, 62, 0], [52, 30, 66, 0], [2, 58, 40, 28], [50, 30, 0, 76]);
 pub const ACID: Patch = p(Wave, [33, 0, 30, 0], [42, 72, 80, 0], [0, 52, 12, 24], [50, 30, 12, 88]);
 pub const ROUND_BASS: Patch = p(Fm, [8, 48, 60, 0], [100, 0, 50, 0], [2, 72, 50, 30], [50, 30, 0, 74]);
@@ -45,6 +53,17 @@ pub const STAB: Patch = p(Wave, [33, 40, 0, 0], [58, 30, 74, 0], [0, 52, 0, 40],
 pub const CHOIR: Patch = p(Wave, [100, 50, 0, 6], [74, 0, 50, 0], [58, 70, 80, 68], [54, 52, 40, 88]);
 pub const FLUTE: Patch = p(String, [30, 20, 0, 60], [70, 0, 50, 0], [40, 60, 90, 44], [50, 30, 44, 86]);
 
+pub const CHAPEL: Patch = p(Organ, [75, 46, 0, 0], [100, 0, 50, 0], [18, 60, 100, 44], [50, 30, 0, 80]);
+pub const SMOKE: Patch = p(Organ, [25, 50, 70, 74], [100, 0, 50, 0], [2, 60, 100, 20], [50, 30, 0, 82]);
+pub const FULL_ORGAN: Patch = p(Organ, [100, 60, 0, 40], [100, 0, 50, 0], [4, 60, 100, 24], [50, 30, 10, 80]);
+pub const SINGER: Patch = p(Sing, [50, 25, 44, 8], [100, 0, 50, 0], [20, 60, 90, 36], [60, 56, 14, 84]);
+pub const CHILD: Patch = p(Sing, [100, 62, 12, 6], [100, 0, 50, 0], [14, 60, 90, 32], [58, 60, 14, 84]);
+pub const GIANT: Patch = p(Sing, [25, 0, 92, 10], [100, 0, 50, 0], [26, 60, 100, 44], [54, 46, 10, 88]);
+pub const WAH: Patch = p(Sing, [58, 0, 50, 0], [100, 0, 50, 0], [4, 56, 40, 24], [50, 30, 14, 86]);
+pub const NYLON: Patch = p(Guitar, [52, 66, 60, 18], [100, 0, 50, 0], [0, 80, 100, 40], [50, 30, 0, 88]);
+pub const STEEL: Patch = p(Guitar, [94, 84, 34, 34], [100, 0, 50, 0], [0, 80, 100, 50], [50, 30, 6, 88]);
+pub const HARP: Patch = p(Guitar, [66, 92, 16, 100], [100, 0, 50, 0], [0, 80, 100, 74], [50, 30, 18, 88]);
+
 /// A recording, as it is.
 pub const fn tape(i: u8, slices: u8, way: u8) -> Patch { p(Tape(i), [0, 100, slices, way], [100, 0, 50, 0], [0, 60, 100, 30], [50, 30, 0, 84]) }
 
@@ -52,7 +71,7 @@ pub const fn tape(i: u8, slices: u8, way: u8) -> Patch { p(Tape(i), [0, 100, sli
 pub const START: [Patch; TRACKS] = [KICK, SNARE, HAT, CLAP, BASS, SOFT_LEAD, PLUCK, KEYS];
 
 /// Every ready-made sound and its name.
-pub const ALL: [(&str, Patch); 26] = [
+pub const ALL: [(&str, Patch); 42] = [
     ("Kick", KICK),
     ("Deep", DEEP),
     ("Soft kick", SOFT_KICK),
@@ -65,6 +84,12 @@ pub const ALL: [(&str, Patch); 26] = [
     ("Shaker", SHAKER),
     ("Ride", RIDE),
     ("Block", BLOCK),
+    ("Big drum", BIG_DRUM),
+    ("Wires", WIRES),
+    ("Floor tom", FLOOR_TOM),
+    ("Conga", CONGA),
+    ("Bongo", BONGO),
+    ("Kettle", KETTLE),
     ("Bass", BASS),
     ("Acid", ACID),
     ("Round bass", ROUND_BASS),
@@ -79,4 +104,14 @@ pub const ALL: [(&str, Patch); 26] = [
     ("Stab", STAB),
     ("Choir", CHOIR),
     ("Flute", FLUTE),
+    ("Chapel", CHAPEL),
+    ("Smoke", SMOKE),
+    ("Full organ", FULL_ORGAN),
+    ("Singer", SINGER),
+    ("Child", CHILD),
+    ("Giant", GIANT),
+    ("Wah", WAH),
+    ("Nylon", NYLON),
+    ("Steel", STEEL),
+    ("Harp", HARP),
 ];

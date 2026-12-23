@@ -1,6 +1,6 @@
 # Studio
 
-A music studio for [Precursor](https://precursor.dev) on the Xous OS: eight tracks, a grid you change while it plays, five ways to make a sound and a sampler, and six songs to take apart. Every sound is worked out as it is needed, from whole numbers, or recorded by you.
+A music studio for [Precursor](https://precursor.dev) on the Xous OS: eight tracks, a grid you change while it plays, nine ways to make a sound and a sampler, and seven songs to take apart. Every sound is worked out as it is needed, from whole numbers, or recorded by you.
 
 Status: builds against xous-core without warnings, clippy-clean, host tests pass (`cd core && cargo test`). It has run on the real Xous, with its real audio server, in an emulator of the whole device. That emulator has a model of the audio chip, made for this, that writes down every sample the loudspeaker would get. **It has never been heard on a real device.** What changed when: [CHANGELOG.md](CHANGELOG.md).
 
@@ -9,14 +9,14 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 - **Beat** (F1): 16 steps, eight tracks, 16 patterns. It opens with a beat already there. Space plays it, Enter puts a step in or takes it away, and the music doesn't stop for it.
 - **Two rows of letters are a piano.** If the song has a scale, only notes of that scale are on the keys. On the drum tracks they are drums, soft below and loud above. With `c` on, what you play is written into the pattern.
 - **Every step has its own note, loudness, length, number of hits, slide and, on the last track, chord.** `v` holds a step: the knobs then change that step and no other, up to three knobs a step.
-- **Sound** (F2): sixteen knobs and five machines. Drum, Noise, Wave, Bell and String. The wave is drawn as you turn. 26 ready-made sounds to start from.
+- **Sound** (F2): sixteen knobs and nine machines. Drum, Skin, Noise, Wave, Organ, Voice, Bell, String and Guitar. The Voice sings vowels, a different one on every step if you like, and its mouth moves. The wave is drawn as you turn. 42 ready-made sounds to start from.
 - **Recordings** (F2 twice): from the microphone, from the pattern that plays, or one of six that come with it. Studio finds the pitch, so that the letters play it in tune, and the hits, so that a rhythm falls into slices and lands on the steps. Trim, loop without a seam, play backwards. Four to a song, six seconds together.
 - **Song** (F3): the whole song on one screen, up to 48 parts, eight tracks, every note a dot. A part is a pattern, how often, how much higher, and who plays. Parts form sections with names: Verse 1, Chorus 2. Tempo, key, scale, swing, echo, and how far the kick pushes the rest down.
-- **Mixer** (`9`): levels, echo, loudness meters, and for the whole mix loudness, low, high and volume, behind a limiter that looks ahead. One key listens to what you play and balances the tracks. A sound check shows how well the sound gets out.
+- **Mixer** (`9`): levels, echo, loudness meters, and for the whole mix loudness, low, high, a room, an old tape and volume, behind a limiter that looks ahead. One key listens to what you play and balances the tracks. A sound check shows how well the sound gets out.
 - **Stage** (`0`): eight performers who hop when they play. Send one to sleep, sweep the whole mix, take the drums out, stutter, or throw everything into the echo. The last three end by themselves at the next bar.
 - **Mark, copy, paste** (`B`, `C`, `V`): steps in a pattern, or parts and whole sections of a song.
 - **Undo** (`,`) and again (`.`) for every change to the open song, about 200 back, for silenced tracks, and back to the song that was open before. A deleted song comes back too, as long as you stay on the list.
-- **Six songs**, written for this app: Night bus, Glass stairs, Tin robots, Low tide, Market day, Last train.
+- **Seven songs**, written for this app: Night bus, Glass stairs, Tin robots, Low tide, Market day, Last train, Paper boats.
 
 ## Keys
 
@@ -63,12 +63,14 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 
 On a computer, by the tests and by `tools/cycles`:
 
-- **In tune** within 0.02 cents, over the five octaves from A1 to A6, for sine, saw, bell and strings.
-- **No false tones** louder than 53 dB below the note, for every wave and bell setting tried.
+- **In tune** within 0.02 cents, over the five octaves from A1 to A6, for sine, saw, bell, strings, organ, voice and guitar.
+- **No false tones** louder than 53 dB below the note, for every wave, bell and organ setting tried; 45 dB for the voice.
+- **Vowels** have their two lowest humps where tables of measured voices have them.
+- **The room** dies away evenly, over 0.6 seconds at 20 and 2.7 at 100.
 - **No clicks**: starting, starting again and stopping never jump by more than the notes themselves do plus a thirtieth of full loudness.
-- **Always the same**: a song gives the same samples however many are asked for at once. Checksums of all six are in `core/tests/checksums.txt`.
-- **Processor**: 1,490 to 1,950 cycles a sample on average for the six songs, 3,010 for eight wide waves with filter and echo. The worst single block found took 3,810, with eight recordings in loops. The device has 12,500. This is a RISC-V program run in a counting simulator with guessed costs for memory and multiplication; cache misses are not counted, so the real number will be higher. Starting takes about 0.3 seconds by the same count.
-- **Memory**: at most 313 KB, after 3,000 random keys and with the recordings full.
+- **Always the same**: a song gives the same samples however many are asked for at once. Checksums of all seven are in `core/tests/checksums.txt`.
+- **Processor**: 1,550 to 2,020 cycles a sample on average for the first six songs, 3,390 for Paper boats. Every sound at its most expensive, eight at once, with room and tape: 5,600 for organs, the worst. The device has 12,500. This is a RISC-V program run in a counting simulator with guessed costs for memory and multiplication; cache misses are not counted, so the real number will be higher. Starting takes about 0.3 seconds by the same count.
+- **Memory**: at most 271 KB, after 3,000 random keys and with the recordings full.
 - **Recordings**: the pitch is found within 1 cent for steady tones from 75 to 820 Hz, and any recording plays any note within 1 cent.
 - **Nothing flashes**: every page of every song played for 25 seconds, and no piece of the screen 42 dots wide turned dark and light more than three times in a second.
 
@@ -81,7 +83,7 @@ On a computer, by the tests and by `tools/cycles`:
 | | `tape.NN.` and a number | A recording of song NN, up to 48 KB, with a checksum. It never changes |
 | | `volume` | One byte |
 
-- The six songs can't be changed. The first change makes a song of your own, named "My night bus" for example. There is room for 24.
+- The songs that come with it can't be changed. The first change makes a song of your own, named "My night bus" for example. There is room for 24.
 - Saved two seconds after the last key, a minute while music plays (writing might make it stumble), and on leaving the app.
 - A song that is damaged, or that a newer version wrote, stays in the list and is never written over.
 - If saving fails, it says so, keeps the song open and tries again. It won't open another one until it is saved.
@@ -114,13 +116,14 @@ Host tests alone: `cd core && cargo test`. In `core/`, all songs as sound files:
 
 ```
 core/src/math.rs      sines, powers, wave tables, in whole numbers
-core/src/voice.rs     the five machines, filter, envelopes
+core/src/voice.rs     the nine machines, filter, envelopes
+core/src/space.rs     room and tape
 core/src/engine.rs    time, mixing, echo, stage tricks, limiter
 core/src/tape.rs      recordings: pitch, hits, starting and stopping by itself
 core/src/tapes.rs     the six that come with it
 core/src/feed.rs      how much sound to keep ready
 core/src/song.rs      what a song is, and how it is written down
-core/src/songs.rs     the six songs
+core/src/songs.rs     the seven songs
 core/src/kit.rs       ready-made sounds
 core/src/studio.rs    what the keys do, undo
 core/src/studio/arrange.rs  marking, copying, pasting, the song page

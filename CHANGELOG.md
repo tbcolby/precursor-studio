@@ -1,5 +1,17 @@
 # Changes
 
+## 0.5.0: New machines
+
+- **A voice that sings vowels.** oo, oh, ah, eh, ee and everything between, from a small child to a giant. "Before" is the vowel it comes from, so it can say "wah" or "yeah". Hold a step with `v` and give it a vowel of its own, and it sings words. The mouth on the Sound page moves with it.
+- **An organ** with nine pipes to a key, from flute to full, a ping at the start, and a speaker that turns.
+- **A guitar**: a wooden body round the strings, and chords that are strummed, down and then up.
+- **Skins**: drums with the tones of a real drum head. Hit them in the middle or at the edge, with a soft or a hard stick, with wires below or without.
+- **Room and Tape**, two dials for the whole mix. Room goes from a kitchen to a cathedral. Tape wavers, rounds off what is loud, and hisses a little.
+- 16 more ready-made sounds, 42 in all. `N` and `M` jump seven.
+- **A seventh song, Paper boats**: somebody sings in a chapel. Everything in it is new.
+- Uses 271 KB of memory at most instead of 313: the open song, its past and the player now share what is the same.
+- Older songs sound exactly as they did. The six that were there before give the same samples as in 0.4.0.
+
 ## 0.4.0: Arrange
 
 - **The whole song on one screen.** F3 now shows every part side by side, up to 48, with all eight tracks under each other and every note as a dot. Black is playing, white is silent.

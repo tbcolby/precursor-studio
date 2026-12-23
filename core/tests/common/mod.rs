@@ -134,8 +134,9 @@ pub fn wild(d: &mut Dice) -> Song {
     h.swing = d.below(101) as u8;
     (h.root, h.scale) = (d.below(12) as u8, d.below(8) as u8);
     (h.duck, h.echo, h.again) = (d.below(101) as u8, d.below(6) as u8, d.below(101) as u8);
+    (h.room, h.tape) = ([0, d.below(101) as u8][d.below(2) as usize], [0, d.below(101) as u8][d.below(2) as usize]);
     for p in &mut h.patches {
-        p.machine = Machine::ALL[d.below(5) as usize];
+        p.machine = Machine::ALL[d.below(9) as usize];
         p.knobs.iter_mut().for_each(|k| *k = [0, 100, d.below(101) as u8, d.below(101) as u8][d.below(4) as usize]);
     }
     h.row_count = 1 + d.below(32) as u8;

@@ -43,19 +43,53 @@ pub enum Machine {
     String,
     /// One of the song's recordings.
     Tape(u8),
+    /// A drum head with its own tones, a stick, and wires below it.
+    Skin,
+    /// Nine pipes to a key, and a speaker that turns.
+    Organ,
+    /// Somebody singing vowels.
+    Sing,
+    /// Strings on a wooden body, strummed.
+    Guitar,
 }
 
 impl Machine {
     /// Those that need no recording.
-    pub const ALL: [Machine; 5] = [Machine::Drum, Machine::Noise, Machine::Wave, Machine::Fm, Machine::String];
+    pub const ALL: [Machine; 9] = [
+        Machine::Drum,
+        Machine::Skin,
+        Machine::Noise,
+        Machine::Wave,
+        Machine::Organ,
+        Machine::Sing,
+        Machine::Fm,
+        Machine::String,
+        Machine::Guitar,
+    ];
+    /// By the number they are stored as. Only ever longer, never in another order.
+    const CODES: [Machine; 13] = [
+        Machine::Drum,
+        Machine::Noise,
+        Machine::Wave,
+        Machine::Fm,
+        Machine::String,
+        Machine::Tape(0),
+        Machine::Tape(1),
+        Machine::Tape(2),
+        Machine::Tape(3),
+        Machine::Skin,
+        Machine::Organ,
+        Machine::Sing,
+        Machine::Guitar,
+    ];
 
     /// The number it is stored as.
     fn code(self) -> u8 {
-        match self {
-            Machine::Tape(i) => Self::ALL.len() as u8 + i,
-            _ => Self::ALL.iter().position(|m| *m == self).unwrap_or(0) as u8,
-        }
+        Self::CODES.iter().position(|m| *m == self).unwrap_or(0) as u8
     }
+
+    /// Hit once, and as long as it likes, whatever the length of the note.
+    pub fn struck(self) -> bool { matches!(self, Machine::Drum | Machine::Noise | Machine::Skin) }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -64,6 +98,10 @@ impl Machine {
             Machine::Wave => "Wave",
             Machine::Fm => "Bell",
             Machine::String => "String",
+            Machine::Skin => "Skin",
+            Machine::Organ => "Organ",
+            Machine::Sing => "Voice",
+            Machine::Guitar => "Guitar",
             Machine::Tape(i) => ["Tape 1", "Tape 2", "Tape 3", "Tape 4"][i as usize % TAPES],
         }
     }
@@ -76,6 +114,10 @@ impl Machine {
             Machine::Wave => ["Shape", "Wide", "Sub", "Air"],
             Machine::Fm => ["Ratio", "Depth", "Bite", "Rough"],
             Machine::String => ["Bright", "Ring", "Pick", "Breath"],
+            Machine::Skin => ["Tune", "Where", "Stick", "Wires"],
+            Machine::Organ => ["Pipes", "Bright", "Ping", "Spin"],
+            Machine::Sing => ["Vowel", "Before", "Size", "Breath"],
+            Machine::Guitar => ["Bright", "Ring", "Body", "Strum"],
             Machine::Tape(_) => ["From", "Long", "Slices", "Way"],
         }
     }
@@ -157,6 +199,30 @@ impl Pattern {
     pub fn is_empty(&self) -> bool { self.tracks.iter().flatten().all(|s| !s.on()) }
 }
 
+/// A pattern that the open song, its past and the engine have in common until one
+/// of them changes it. Used like the pattern itself.
+#[derive(Clone, Debug)]
+pub struct Shared(Arc<Pattern>);
+
+impl Shared {
+    pub fn new(p: Pattern) -> Self { Shared(Arc::new(p)) }
+}
+
+impl PartialEq for Shared {
+    fn eq(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0 }
+}
+
+impl Eq for Shared {}
+
+impl core::ops::Deref for Shared {
+    type Target = Pattern;
+    fn deref(&self) -> &Pattern { &self.0 }
+}
+
+impl core::ops::DerefMut for Shared {
+    fn deref_mut(&mut self) -> &mut Pattern { Arc::make_mut(&mut self.0) }
+}
+
 /// One line of the song: a pattern, how often, who is silent, and how much higher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -228,6 +294,9 @@ pub struct Head {
     pub push: u8,
     pub low: u8,
     pub high: u8,
+    /// How large a room it is in, and how old a tape it runs over. 0: neither.
+    pub room: u8,
+    pub tape: u8,
     /// The [`Tape::mark`] of each recording, 0 for none. The recordings
     /// themselves are stored apart: they are large and never change.
     pub tapes: [u32; TAPES],
@@ -260,7 +329,7 @@ impl Head {
 pub struct Song {
     pub head: Head,
     /// Always [`PATTERNS`] of them.
-    pub patterns: Vec<Pattern>,
+    pub patterns: Vec<Shared>,
     /// The recordings named in `head.tapes`, as far as they were found.
     pub tapes: [Option<Arc<Tape>>; TAPES],
 }
@@ -418,12 +487,14 @@ impl Song {
                 push: 50,
                 low: 50,
                 high: 50,
+                room: 0,
+                tape: 0,
                 tapes: [0; TAPES],
                 patches: crate::kit::START,
                 rows,
                 row_count: 1,
             },
-            patterns: alloc::vec![Pattern::EMPTY; PATTERNS],
+            patterns: alloc::vec![Shared::new(Pattern::EMPTY); PATTERNS],
             tapes: Default::default(),
         }
     }
@@ -458,7 +529,7 @@ impl Song {
     /// Copy without asking for memory.
     pub fn copy_from(&mut self, other: &Song) {
         self.head = other.head;
-        self.patterns.copy_from_slice(&other.patterns);
+        self.patterns.clone_from(&other.patterns);
         self.tapes.clone_from(&other.tapes);
     }
 
@@ -497,8 +568,9 @@ pub fn pitch(note: u8) -> i32 { note as i32 * SEMITONE }
 // ---- Written down ----
 
 /// Starts every saved song; the last byte is the version. 1 had no `push`,
-/// `low` and `high`, 2 no recordings, 3 no sections.
-const MARK: [u8; 5] = *b"STUD\x04";
+/// `low` and `high`, 2 no recordings, 3 no sections,
+/// 4 no room, no tape and four machines fewer.
+const MARK: [u8; 5] = *b"STUD\x05";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -558,6 +630,7 @@ impl Song {
         out.extend([h.push, h.low, h.high]);
         h.tapes.iter().for_each(|t| out.extend(t.to_le_bytes()));
         out.extend(h.rows[..h.row_count as usize].iter().map(|r| r.section));
+        out.extend([h.room, h.tape]);
         let s = sum(&out);
         out.extend(s.to_le_bytes());
         out
@@ -597,9 +670,7 @@ impl Song {
         h.echo = r.byte(0, ECHOES.len() as u8 - 1)?;
         h.again = r.byte(0, 100)?;
         for p in &mut h.patches {
-            let all = Machine::ALL.len() as u8;
-            let code = r.byte(0, all + TAPES as u8 - 1)?;
-            p.machine = if code < all { Machine::ALL[code as usize] } else { Machine::Tape(code - all) };
+            p.machine = Machine::CODES[r.byte(0, Machine::CODES.len() as u8 - 1)? as usize];
             for k in &mut p.knobs {
                 *k = r.byte(0, 100)?;
             }
@@ -648,6 +719,12 @@ impl Song {
             let n = song.head.row_count as usize;
             for row in &mut song.head.rows[..n] {
                 row.section = r.byte(0, SECTIONS.len() as u8 - 1)?;
+            }
+        }
+        if bytes[4] >= 5 {
+            let h = &mut song.head;
+            for k in [&mut h.room, &mut h.tape] {
+                *k = r.byte(0, 100)?;
             }
         }
         if r.0.is_empty() { Ok(song) } else { Err(Trouble::Damaged) }

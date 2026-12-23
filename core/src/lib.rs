@@ -14,6 +14,7 @@ pub mod kit;
 pub mod font;
 pub mod picture;
 pub mod song;
+pub mod space;
 pub mod songs;
 pub mod tape;
 pub mod tapes;
