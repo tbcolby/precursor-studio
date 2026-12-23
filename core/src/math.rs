@@ -158,7 +158,7 @@ impl Tables {
                     let strong = overtone(shape, h) as i64;
                     if strong != 0 {
                         for (i, s) in sum[..len].iter_mut().enumerate() {
-                            *s += (fine[(i as u32 * h) as usize % len << (9 - bits)] as i64 * strong) >> 16;
+                            *s += (fine[((i as u32 * h) as usize % len) << (9 - bits)] as i64 * strong) >> 16;
                         }
                     }
                 }

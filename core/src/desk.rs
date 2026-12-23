@@ -1,0 +1,248 @@
+//! The studio with its shelf of songs: when to save, what to open, what to say
+//! when the memory won't have it. Storage itself is behind [`Shelf`].
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use precursor_appkit_core::keys::Key;
+
+use crate::engine::Engine;
+use crate::song::{Name, Song, Trouble};
+use crate::songs::SONGS;
+use crate::studio::{Action, Home, Studio, Wish};
+
+/// Milliseconds between two ticks.
+pub const TICK_MS: usize = 62;
+/// Songs of one's own there is room for.
+pub const MOST: usize = 24;
+/// Ticks without a key before saving: two seconds, or a minute while music
+/// plays, because writing may make it stumble.
+const PAUSE: u32 = 32;
+const LONG_PAUSE: u32 = 960;
+/// Remembers which song was open.
+const OPEN: &str = "open";
+
+/// It couldn't be done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refused;
+
+/// Something that keeps bytes under names.
+pub trait Shelf {
+    fn keys(&self) -> Result<Vec<String>, Refused>;
+    fn read(&self, key: &str) -> Result<Option<Vec<u8>>, Refused>;
+    /// All of it or, if that fails, none.
+    fn write(&mut self, key: &str, bytes: &[u8]) -> Result<(), Refused>;
+    fn delete(&mut self, key: &str) -> Result<(), Refused>;
+}
+
+pub struct Desk<S: Shelf> {
+    pub studio: Studio,
+    shelf: S,
+    /// Keys of the songs, in the order of the list.
+    keys: Vec<String>,
+    /// The key of the open song, if it is one's own.
+    open: Option<String>,
+    /// Ticks since the last key.
+    idle: u32,
+    /// After a failure, wait this long before trying again.
+    again: u32,
+}
+
+impl<S: Shelf> Desk<S> {
+    pub fn new(shelf: S) -> Self {
+        let mut d = Desk { studio: Studio::new(), shelf, keys: Vec::new(), open: None, idle: PAUSE, again: 0 };
+        d.list();
+        // Carry on where it was left.
+        if let Ok(Some(b)) = d.shelf.read(OPEN) {
+            let key = String::from_utf8(b).unwrap_or_default();
+            if let Some(i) = key.strip_prefix("given.").and_then(|n| n.parse::<usize>().ok()).filter(|i| *i < SONGS.len()) {
+                d.studio.open(SONGS[i].song(), Home::Given(i as u8));
+            } else if d.keys.contains(&key) {
+                if let Err(t) = d.open_own(&key) {
+                    d.studio.say = t.into();
+                }
+            }
+        }
+        d
+    }
+
+    /// Read the names of the songs.
+    fn list(&mut self) {
+        let Ok(mut keys) = self.shelf.keys() else {
+            self.studio.say = "Can't read your songs now. They are left alone.".into();
+            return;
+        };
+        keys.retain(|k| k.starts_with("song."));
+        keys.sort();
+        let name = |k: &String| match self.shelf.read(k) {
+            Ok(Some(b)) => match Song::name_in(&b) {
+                Ok(n) => n,
+                Err(Trouble::Newer) => Name::new("Needs newer Studio"),
+                Err(Trouble::Damaged) => Name::new("Damaged song"),
+            },
+            _ => Name::new("Can't be read"),
+        };
+        self.studio.shelf = keys.iter().map(name).collect();
+        self.studio.pick = self.studio.pick.min(SONGS.len() + keys.len());
+        self.keys = keys;
+    }
+
+    /// The set of open bases changed: a song that is gone must not stay on the screen.
+    pub fn reload(&mut self) {
+        self.list();
+        if self.open.as_ref().is_some_and(|k| !self.keys.contains(k)) {
+            self.open = None;
+            self.studio.open(SONGS[0].song(), Home::Given(0));
+        }
+    }
+
+    fn open_own(&mut self, key: &str) -> Result<(), &'static str> {
+        let bytes = self.shelf.read(key).ok().flatten().ok_or("That song can't be read now. It is left alone.")?;
+        match Song::from_bytes(&bytes) {
+            Ok(song) => {
+                self.studio.open(song, Home::Own);
+                self.open = Some(key.into());
+                Ok(())
+            }
+            Err(Trouble::Newer) => Err("That song needs a newer Studio. It is left alone."),
+            Err(Trouble::Damaged) => Err("That song is damaged. It is left as it is."),
+        }
+    }
+
+    pub fn on_key(&mut self, key: Key) -> Action {
+        self.idle = 0;
+        let action = self.studio.on_key(key);
+        if let Some(w) = self.studio.take_wish() {
+            self.grant(w);
+        }
+        action
+    }
+
+    fn grant(&mut self, w: Wish) {
+        if let Wish::Delete(i) = w {
+            let Some(key) = self.keys.get(i).cloned() else { return };
+            if self.shelf.delete(&key).is_err() {
+                self.studio.say = "Couldn't delete it. It is still there.".into();
+                return;
+            }
+            if self.open.as_ref() == Some(&key) {
+                self.open = None;
+                self.studio.open(SONGS[0].song(), Home::Given(0));
+                self.studio.page = crate::studio::Page::Songs;
+                self.remember("given.0");
+            }
+            self.list();
+            self.studio.say = "Deleted.".into();
+            return;
+        }
+        // Never open one song over the unsaved changes of another.
+        if self.studio.changed() && !self.save() {
+            return;
+        }
+        match w {
+            Wish::Given(i) => {
+                self.studio.open(SONGS[i].song(), Home::Given(i as u8));
+                self.studio.say = SONGS[i].about.into();
+                self.open = None;
+                self.remember(&format!("given.{i}"));
+            }
+            Wish::New => {
+                self.studio.open(Song::blank("New song"), Home::New);
+                self.studio.say = "Empty, with eight sounds. Enter puts one on a step.".into();
+                self.open = None;
+            }
+            Wish::Open(i) => {
+                let Some(key) = self.keys.get(i).cloned() else { return };
+                match self.open_own(&key) {
+                    Ok(()) => self.remember(&key),
+                    Err(t) => self.studio.say = t.into(),
+                }
+            }
+            Wish::Delete(_) => {}
+        }
+    }
+
+    /// Losing this is no great harm, so nobody needs to hear of it.
+    fn remember(&mut self, key: &str) { self.shelf.write(OPEN, key.as_bytes()).ok(); }
+
+    /// A song that came with it is saved as one's own, under a name of its own.
+    fn own_name(&self) -> Name {
+        let now = self.studio.song.head.name;
+        let base = match self.studio.home {
+            Home::Given(i) if now.as_str() == SONGS[i as usize].name => format!("My {}", now.as_str().to_lowercase()),
+            _ => now.as_str().to_string(),
+        };
+        let mut name = Name::new(&base);
+        let mut n = 2;
+        while self.studio.shelf.contains(&name) {
+            let tail = format!(" {n}");
+            let room = crate::song::NAME - tail.len();
+            name = Name::new(&format!("{}{tail}", base.chars().take(room).collect::<String>().trim_end()));
+            n += 1;
+        }
+        name
+    }
+
+    /// Write the song down if it changed. False if that failed; the changes stay
+    /// open then, and it says so.
+    pub fn save(&mut self) -> bool {
+        if !self.studio.changed() {
+            return true;
+        }
+        let fail = |d: &mut Self, t: &str| {
+            d.studio.say = t.into();
+            d.again = LONG_PAUSE / 2;
+            false
+        };
+        let (key, fresh) = match &self.open {
+            Some(k) => (k.clone(), false),
+            None => {
+                if self.keys.len() >= MOST {
+                    return fail(self, "Not saved: 24 songs is the most. Delete one.");
+                }
+                // Only a place that is surely empty.
+                let free = (0..100).map(|i| format!("song.{i:02}")).find(|k| !self.keys.contains(k) && self.shelf.read(k) == Ok(None));
+                match free {
+                    Some(k) => (k, true),
+                    None => return fail(self, "Couldn't save. It will try again."),
+                }
+            }
+        };
+        if fresh {
+            let name = self.own_name();
+            self.studio.rename(name);
+        }
+        if self.shelf.write(&key, &self.studio.song.to_bytes()).is_err() {
+            return fail(self, "Couldn't save. It will try again.");
+        }
+        self.studio.saved();
+        if fresh {
+            self.studio.say = format!("Saved in Songs as {}.", self.studio.song.head.name.as_str());
+            self.remember(&key);
+        }
+        self.open = Some(key);
+        let say = core::mem::take(&mut self.studio.say);
+        self.list();
+        self.studio.say = say;
+        true
+    }
+
+    /// One tick. `late` samples are worked out but not yet heard. True if there is something new to show.
+    pub fn tick(&mut self, e: &mut Engine, late: usize) -> bool {
+        self.idle = self.idle.saturating_add(1);
+        self.again = self.again.saturating_sub(1);
+        let moving = self.studio.sounding || self.studio.struck.is_some();
+        self.studio.conduct(e);
+        self.studio.watch(e, late);
+        let long = if self.studio.sounding { LONG_PAUSE } else { PAUSE };
+        if self.studio.changed() && self.idle >= long && self.again == 0 {
+            self.save();
+            return true;
+        }
+        moving
+    }
+
+    /// Whether ticks are needed: something sounds or moves, or waits to be saved.
+    pub fn busy(&self) -> bool { self.studio.sounding || self.studio.struck.is_some() || self.studio.changed() }
+}

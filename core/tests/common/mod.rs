@@ -122,6 +122,8 @@ impl Dice {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         ((self.0 >> 33) % n as u64) as u32
     }
+
+    pub fn up_to(&mut self, n: usize) -> usize { self.below(n as u32) as usize }
 }
 
 /// Any song at all, sensible or not.

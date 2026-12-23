@@ -2,7 +2,7 @@
 name = "studio"
 version = "0.1.0"
 edition = "2021"
-description = "Studio for Precursor"
+description = "A music studio for Precursor: eight tracks, five ways to make a sound, six songs"
 license = "Apache-2.0"
 
 # Lives at xous-core/apps/studio/ (see xous-dev-toolkit/bin/integrate).
@@ -13,6 +13,8 @@ num-traits = { version = "0.2.14", default-features = false }
 xous = "0.9.71"
 log-server = { package = "xous-api-log", version = "0.1.70" }
 xous-names = { package = "xous-api-names", version = "0.9.72" }
+codec = { path = "../../services/codec" }
+ticktimer-server = { package = "xous-api-ticktimer", version = "0.9.71" }
 gam = { path = "../../services/gam" }
 precursor-appkit = { path = "../../libs/precursor-appkit" }
 studio-core = { path = "core" }

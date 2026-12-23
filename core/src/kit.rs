@@ -47,3 +47,33 @@ pub const FLUTE: Patch = p(String, [30, 20, 0, 60], [70, 0, 50, 0], [40, 60, 90,
 
 /// What a new song starts with.
 pub const START: [Patch; TRACKS] = [KICK, SNARE, HAT, CLAP, BASS, SOFT_LEAD, PLUCK, KEYS];
+
+/// Every ready-made sound and its name.
+pub const ALL: [(&str, Patch); 26] = [
+    ("Kick", KICK),
+    ("Deep", DEEP),
+    ("Soft kick", SOFT_KICK),
+    ("Snare", SNARE),
+    ("Brush", BRUSH),
+    ("Rim", RIM),
+    ("Tom", TOM),
+    ("Clap", CLAP),
+    ("Hat", HAT),
+    ("Shaker", SHAKER),
+    ("Ride", RIDE),
+    ("Block", BLOCK),
+    ("Bass", BASS),
+    ("Acid", ACID),
+    ("Round bass", ROUND_BASS),
+    ("Upright", UPRIGHT),
+    ("Pluck", PLUCK),
+    ("Soft lead", SOFT_LEAD),
+    ("Reed", REED),
+    ("Bell", BELL),
+    ("Keys", KEYS),
+    ("Pad", PAD),
+    ("Organ", ORGAN),
+    ("Stab", STAB),
+    ("Choir", CHOIR),
+    ("Flute", FLUTE),
+];

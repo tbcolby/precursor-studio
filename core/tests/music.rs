@@ -17,6 +17,7 @@ fn songs_never_change_by_accident() {
 #[test]
 fn how_many_at_once_makes_no_difference() {
     let mut d = Dice(5);
+    #[allow(clippy::needless_range_loop)]
     for round in 0..12 {
         let song = if round < 6 { SONGS[round].song() } else { wild(&mut d) };
         let whole = render(&song, From::Row(0), 6.0);

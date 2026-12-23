@@ -77,6 +77,7 @@ pub struct Filter {
 
 #[derive(Clone, Copy)]
 pub struct Bend {
+    /// Times 2^31, see [`high`].
     a1: i32,
     a2: i32,
     a3: i32,
@@ -94,17 +95,23 @@ impl Bend {
         let sc = (s * c) >> 30;
         let over = (1i64 << 30) + ((sc * damp as i64) >> 14);
         let r = (u32::MAX / (over >> 14) as u32) as i64; // times 2^16
-        Bend { a1: ((((c * c) >> 30) * r) >> 16) as i32, a2: ((sc * r) >> 16) as i32, a3: ((((s * s) >> 30) * r) >> 16) as i32, damp }
+        let twice = |v: i64| ((v * r) >> 16 << 1).min(i32::MAX as i64) as i32;
+        Bend { a1: twice((c * c) >> 30), a2: twice(sc), a3: twice((s * s) >> 30), damp }
     }
 }
+
+/// `x` times `part`, which is times 2^31. One instruction and a shift on the
+/// device; `x` has room to spare.
+#[inline(always)]
+fn high(x: i32, part: i32) -> i32 { (((x << 1) as i64 * part as i64) >> 32) as i32 }
 
 impl Filter {
     /// The low part alone, which costs less.
     #[inline(always)]
     fn low(&mut self, x: i32, k: &Bend) -> i32 {
         let v3 = (x << 4) - self.b;
-        let v1 = mul30(self.a, k.a1) + mul30(v3, k.a2);
-        let v2 = self.b + mul30(self.a, k.a2) + mul30(v3, k.a3);
+        let v1 = high(self.a, k.a1) + high(v3, k.a2);
+        let v2 = self.b + high(self.a, k.a2) + high(v3, k.a3);
         self.a = 2 * v1 - self.a;
         self.b = 2 * v2 - self.b;
         v2 >> 4
@@ -115,8 +122,8 @@ impl Filter {
     pub fn run(&mut self, x: i32, k: &Bend) -> (i32, i32, i32) {
         let x = x << 4;
         let v3 = x - self.b;
-        let v1 = mul30(self.a, k.a1) + mul30(v3, k.a2);
-        let v2 = self.b + mul30(self.a, k.a2) + mul30(v3, k.a3);
+        let v1 = high(self.a, k.a1) + high(v3, k.a2);
+        let v2 = self.b + high(self.a, k.a2) + high(v3, k.a3);
         self.a = 2 * v1 - self.a;
         self.b = 2 * v2 - self.b;
         let band = mul30(v1, k.damp << 15) * 2;
@@ -141,7 +148,8 @@ impl Set {
     fn new(machine: Machine, knobs: [u8; KNOBS]) -> Self {
         let k = &knobs;
         Set {
-            attack: ((1 << 30) / blocks(k[knob::ATTACK]).max(256)) << 8,
+            // A drum may hit within a block. A tuned note that did would click.
+            attack: ((1 << 30) / blocks(k[knob::ATTACK]).max(if matches!(machine, Machine::Drum | Machine::Noise) { 256 } else { 384 })) << 8,
             decay: fade(blocks(k[knob::DECAY])),
             release: fade(blocks(k[knob::RELEASE]).max(800)),
             // The bending envelope has a knob of its own.
@@ -541,7 +549,7 @@ impl Voice {
                     *p = p.wrapping_add(by);
                     sum += t.rough_sin(*p);
                 }
-                sum = (sum >> 2) * ring >> 7;
+                sum = ((sum >> 2) * ring) >> 7;
             }
             *x = sum + ((self.noise.sample() * hiss) >> 7);
         }

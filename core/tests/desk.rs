@@ -1,0 +1,524 @@
+//! The keys, the shelf and the pictures, with things going wrong.
+mod common;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+use common::Dice;
+use precursor_appkit_core::keys::Key;
+use studio_core::desk::{Desk, Refused, Shelf, MOST};
+use studio_core::engine::Engine;
+use studio_core::picture::{Face, Picture};
+use studio_core::screens;
+use studio_core::song::*;
+use studio_core::songs::SONGS;
+use studio_core::studio::*;
+
+/// Counts what one thread holds.
+struct Counting;
+static WATCH: AtomicBool = AtomicBool::new(false);
+static HELD: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+thread_local!(static MINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        if WATCH.load(SeqCst) && MINE.try_with(|m| m.get()).unwrap_or(false) {
+            PEAK.fetch_max(HELD.fetch_add(l.size(), SeqCst) + l.size(), SeqCst);
+        }
+        unsafe { System.alloc(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        if WATCH.load(SeqCst) && MINE.try_with(|m| m.get()).unwrap_or(false) {
+            HELD.fetch_sub(l.size(), SeqCst);
+        }
+        unsafe { System.dealloc(p, l) }
+    }
+}
+#[global_allocator]
+static ALLOC: Counting = Counting;
+
+type Files = Rc<RefCell<BTreeMap<String, Vec<u8>>>>;
+
+/// A shelf that can be told to refuse.
+#[derive(Clone, Default)]
+struct Drawer {
+    files: Files,
+    broken: Rc<RefCell<bool>>,
+}
+
+impl Drawer {
+    fn ok<T>(&self, x: T) -> Result<T, Refused> { if *self.broken.borrow() { Err(Refused) } else { Ok(x) } }
+
+    fn songs(&self) -> usize { self.files.borrow().keys().filter(|k| k.starts_with("song.")).count() }
+}
+
+impl Shelf for Drawer {
+    fn keys(&self) -> Result<Vec<String>, Refused> { self.ok(self.files.borrow().keys().cloned().collect()) }
+
+    fn read(&self, key: &str) -> Result<Option<Vec<u8>>, Refused> { self.ok(self.files.borrow().get(key).cloned()) }
+
+    fn write(&mut self, key: &str, bytes: &[u8]) -> Result<(), Refused> {
+        self.ok(())?;
+        self.files.borrow_mut().insert(key.into(), bytes.into());
+        Ok(())
+    }
+
+    fn delete(&mut self, key: &str) -> Result<(), Refused> {
+        self.ok(())?;
+        self.files.borrow_mut().remove(key);
+        Ok(())
+    }
+}
+
+struct Bench {
+    desk: Desk<Drawer>,
+    engine: Engine,
+}
+
+impl Bench {
+    fn new(b: &Drawer) -> Self {
+        let desk = Desk::new(b.clone());
+        let engine = Engine::new(&desk.studio.song);
+        Bench { desk, engine }
+    }
+
+    fn keys(&mut self, keys: &str) {
+        for c in keys.chars() {
+            let key = match c {
+                '~' => {
+                    self.wait(1);
+                    continue;
+                }
+                '<' => Key::Left,
+                '>' => Key::Right,
+                '^' => Key::Up,
+                '_' => Key::Down,
+                '\n' => Key::Enter,
+                '\x08' => Key::Backspace,
+                '\x01'..='\x04' => Key::F(c as u8),
+                c => Key::Char(c),
+            };
+            self.key(key);
+        }
+    }
+
+    fn key(&mut self, key: Key) -> Action {
+        let a = self.desk.on_key(key);
+        self.desk.studio.conduct(&mut self.engine);
+        self.desk.studio.watch(&mut self.engine, 0);
+        a
+    }
+
+    fn wait(&mut self, ticks: usize) {
+        for _ in 0..ticks {
+            self.engine.render(&mut [0; 496]);
+            self.desk.tick(&mut self.engine, 0);
+        }
+    }
+}
+
+fn random_key(d: &mut Dice) -> Key {
+    match d.up_to(30) {
+        0 => Key::Left,
+        1 | 2 => Key::Right,
+        3 => Key::Up,
+        4 => Key::Down,
+        5 | 6 => Key::Enter,
+        7 => Key::Backspace,
+        8 => Key::F(1),
+        9 | 10 => Key::F(2),
+        11 | 12 => Key::F(3),
+        13 => Key::F(4),
+        14 => Key::Char(['é', '\u{1F600}', '~', '_'][d.up_to(4)]),
+        15 => Key::Char(b"90 ?"[d.up_to(4)] as char),
+        16..=19 => Key::Char(b"nmNM"[d.up_to(4)] as char),
+        20 => Key::Char(b",.,!"[d.up_to(4)] as char),
+        _ => Key::Char((32 + d.up_to(95) as u8) as char),
+    }
+}
+
+/// Whatever is pressed, on whatever screen, with a shelf that fails now and
+/// then: nothing breaks, the song stays one that can be saved, words fit.
+#[test]
+fn random_keys() {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut picture = Picture::new(336, 503);
+    for round in 0..40 {
+        let mut d = Dice(round + 100);
+        let shelf = Drawer::default();
+        let mut b = Bench::new(&shelf);
+        for i in 0..1500 {
+            if d.up_to(60) == 0 {
+                *shelf.broken.borrow_mut() ^= true;
+            }
+            b.key(random_key(&mut d));
+            if d.up_to(3) == 0 {
+                b.wait(d.up_to(4));
+            }
+            let s = &b.desk.studio;
+            seen.insert(format!("{:?}", s.page));
+            assert!(s.track < TRACKS && s.step < STEPS && (s.pattern as usize) < PATTERNS && s.place < PLACES);
+            assert!(s.row < s.song.head.row_count as usize && s.pick < s.picks());
+            assert!(Picture::width(&s.say, Face::Small) <= 318, "too long: {}", s.say);
+            if i % 7 == 0 {
+                screens::draw(s, &mut picture);
+                assert_eq!(Song::from_bytes(&s.song.to_bytes()).as_ref(), Ok(&s.song), "round {round} key {i}");
+            }
+        }
+        assert!(shelf.songs() <= MOST);
+        for (k, v) in shelf.files.borrow().iter().filter(|f| f.0.starts_with("song.")) {
+            assert!(Song::from_bytes(v).is_ok(), "{k}");
+        }
+    }
+    assert_eq!(seen.len(), 7, "{seen:?}");
+}
+
+/// Back through everything, then forward through everything.
+#[test]
+fn undo_goes_all_the_way() {
+    for round in 0..30 {
+        let mut d = Dice(round);
+        let mut b = Bench::new(&Drawer::default());
+        let first = b.desk.studio.song.clone();
+        for _ in 0..120 {
+            // Not the shelf, not undo, no typing.
+            let key = random_key(&mut d);
+            let shelf = key == Key::F(3) && b.desk.studio.page == Page::Song;
+            let typing = key == Key::Enter && b.desk.studio.setting == Some(0);
+            if !matches!(key, Key::Char(',' | '.')) && !shelf && !typing {
+                b.key(key);
+            }
+        }
+        let last = b.desk.studio.song.clone();
+        let mut n = 0;
+        while b.desk.studio.say != "Nothing left to undo." {
+            b.keys(",");
+            n += 1;
+        }
+        assert!(b.desk.studio.song == first, "round {round} after {n}");
+        while b.desk.studio.say != "Nothing to do again." {
+            b.keys(".");
+        }
+        assert!(b.desk.studio.song == last, "round {round}");
+    }
+}
+
+#[test]
+fn turning_is_one_change() {
+    let mut b = Bench::new(&Drawer::default());
+    let first = b.desk.studio.song.clone();
+    b.keys("5\x02>>^^^^^^mmm");
+    assert!(b.desk.studio.song != first);
+    b.keys(",");
+    assert!(b.desk.studio.song == first);
+}
+
+/// The first change to a song that came with it makes a song of one's own, and
+/// that one is there again next time.
+#[test]
+fn songs_are_kept() {
+    let shelf = Drawer::default();
+    let mut b = Bench::new(&shelf);
+    b.keys(">\n");
+    let song = b.desk.studio.song.clone();
+    assert_eq!(shelf.songs(), 0, "not while keys come");
+    b.wait(80);
+    assert_eq!(shelf.songs(), 1);
+    assert_eq!(b.desk.studio.song.head.name.as_str(), "My night bus");
+    assert!(!b.desk.busy());
+    // Undoing the edit doesn't bring the old name back.
+    b.keys(",");
+    assert_eq!(b.desk.studio.song.head.name.as_str(), "My night bus");
+    b.keys(".");
+    b.wait(80);
+    assert_eq!(shelf.songs(), 1, "the same place again");
+    let again = Bench::new(&shelf);
+    assert_eq!(again.desk.studio.song.patterns, song.patterns);
+    assert_eq!(again.desk.studio.home, Home::Own);
+    // Another from the same start gets another name; the six are untouched.
+    let mut b = again;
+    b.keys("\x03\x03^^^^^^^^");
+    b.desk.studio.pick = 0;
+    b.keys("\n>\n");
+    b.wait(80);
+    assert_eq!(b.desk.studio.shelf.iter().map(|n| n.as_str().to_string()).collect::<Vec<_>>(), ["My night bus", "My night bus 2"]);
+    // Asked, and answered with no; then with yes.
+    b.keys("\x03\x03");
+    b.desk.studio.pick = SONGS.len() + 1;
+    b.keys("\x08x");
+    assert_eq!(shelf.songs(), 2);
+    b.keys("\x08\n");
+    assert_eq!(shelf.songs(), 1);
+}
+
+/// While music plays saving waits, but not for ever.
+#[test]
+fn saving_waits_for_the_music() {
+    let shelf = Drawer::default();
+    let mut b = Bench::new(&shelf);
+    b.keys(" >\n");
+    b.wait(900);
+    assert_eq!(shelf.songs(), 0);
+    b.wait(100);
+    assert_eq!(shelf.songs(), 1);
+}
+
+/// A failing memory never costs the open song, and it says so.
+#[test]
+fn a_failed_save_loses_nothing() {
+    let shelf = Drawer::default();
+    let mut b = Bench::new(&shelf);
+    b.keys(">\n");
+    let song = b.desk.studio.song.clone();
+    *shelf.broken.borrow_mut() = true;
+    b.wait(80);
+    assert_eq!(b.desk.studio.say, "Couldn't save. It will try again.");
+    // Opening another now would lose it.
+    b.keys("\x03\x03__\n");
+    assert!(b.desk.studio.song == song);
+    *shelf.broken.borrow_mut() = false;
+    b.keys("\x01");
+    b.wait(600);
+    assert_eq!(shelf.songs(), 1);
+    // A full shelf.
+    let full = Drawer::default();
+    for i in 0..MOST {
+        full.files.borrow_mut().insert(format!("song.{i:02}"), Song::blank("x").to_bytes());
+    }
+    let before = full.files.borrow().clone();
+    let mut b = Bench::new(&full);
+    b.keys(">\n");
+    b.wait(80);
+    assert!(b.desk.studio.say.contains("24 songs"), "{}", b.desk.studio.say);
+    assert_eq!(*full.files.borrow(), before);
+}
+
+/// Songs from the future and broken ones are shown, never opened, never written over.
+#[test]
+fn old_and_damaged_songs() {
+    let good = SONGS[3].song().to_bytes();
+    let mut newer = good.clone();
+    newer[4] = 2;
+    let shelf = Drawer::default();
+    let bad: Vec<Vec<u8>> = vec![vec![], b"STUD".to_vec(), good[..200].to_vec(), newer, vec![0xff; 5000]];
+    for (i, b) in bad.iter().enumerate() {
+        shelf.files.borrow_mut().insert(format!("song.{i:02}"), b.clone());
+    }
+    shelf.files.borrow_mut().insert("open".into(), b"song.02".to_vec());
+    let mut b = Bench::new(&shelf);
+    assert_eq!(b.desk.studio.home, Home::Given(0));
+    assert!(b.desk.studio.say.contains("damaged"));
+    for i in 0..bad.len() {
+        b.desk.studio.page = Page::Songs;
+        b.desk.studio.pick = SONGS.len() + 1 + i;
+        b.keys("\n");
+        assert!(b.desk.studio.say.contains("left"), "{i}: {}", b.desk.studio.say);
+    }
+    b.keys("\x01>\n");
+    b.wait(80);
+    for (i, was) in bad.iter().enumerate() {
+        assert_eq!(&shelf.files.borrow()[&format!("song.{i:02}")], was);
+    }
+    assert_eq!(shelf.songs(), bad.len() + 1);
+    // Any single wrong byte is noticed.
+    for i in 0..good.len() {
+        let mut x = good.clone();
+        x[i] ^= 1 << (i % 8);
+        assert!(Song::from_bytes(&x).is_err(), "byte {i}");
+    }
+}
+
+/// The song of a base that was closed doesn't stay on the screen.
+#[test]
+fn a_closed_base_takes_its_song_along() {
+    let shelf = Drawer::default();
+    let mut b = Bench::new(&shelf);
+    b.keys(">\n");
+    b.wait(80);
+    shelf.files.borrow_mut().clear();
+    b.desk.reload();
+    assert_eq!(b.desk.studio.home, Home::Given(0));
+    assert!(b.desk.studio.shelf.is_empty());
+}
+
+/// A beat plays; a step is put in; the beat goes on and has the step in it.
+#[test]
+fn a_beat_changes_while_it_plays() {
+    let (mut a, mut b) = (Bench::new(&Drawer::default()), Bench::new(&Drawer::default()));
+    let take = |x: &mut Bench, n: usize| {
+        let mut out = vec![0i16; n];
+        x.engine.render(&mut out);
+        out
+    };
+    a.keys(" ");
+    b.keys(" ");
+    let bar = 4 * 60 * 8000 / 88;
+    assert_eq!(take(&mut a, bar / 4), take(&mut b, bar / 4));
+    // Four steps have gone by. A snare on the ninth.
+    b.keys("2>>>>>>>>");
+    assert!(!b.desk.studio.here().on() || b.desk.studio.step == 8);
+    let had = b.desk.studio.here().on();
+    b.keys("\n");
+    assert_ne!(b.desk.studio.here().on(), had);
+    // Nothing differs before the ninth step, and the clock doesn't stumble.
+    let quarter = bar / 4 - 200;
+    assert_eq!(take(&mut a, quarter), take(&mut b, quarter));
+    assert_ne!(take(&mut a, 2000), take(&mut b, 2000));
+    assert!(b.desk.studio.playing());
+    assert_eq!(a.engine.look(0).step, b.engine.look(0).step);
+}
+
+/// What is played while writing ends up on the step that is heard.
+#[test]
+fn playing_writes() {
+    let mut b = Bench::new(&Drawer::default());
+    b.desk.studio.page = Page::Songs;
+    b.desk.studio.pick = SONGS.len();
+    b.keys("\n5cad");
+    let t = &b.desk.studio.song.patterns[0].tracks[4];
+    assert!(t[0].on() && t[1].on() && !t[2].on() && t[1].note > t[0].note);
+    b.keys(" ");
+    while b.engine.look(0).step < 6 {
+        b.engine.render(&mut [0; 64]);
+    }
+    b.wait(0);
+    b.desk.studio.watch(&mut b.engine, 0);
+    b.keys("g");
+    let t = &b.desk.studio.song.patterns[0].tracks[4];
+    assert!(t[6].on(), "{:?}", t.iter().map(|s| s.on()).collect::<Vec<_>>());
+}
+
+/// Only the held step gets the knob.
+#[test]
+fn a_held_step_keeps_its_own_knobs() {
+    let mut b = Bench::new(&Drawer::default());
+    let old = b.desk.studio.song.clone();
+    b.keys("1v>>>>>>^^");
+    let new = &b.desk.studio.song;
+    assert_eq!(new.head, old.head);
+    assert_eq!(new.patterns[0].tracks[0][0].held(6), Some(old.head.patches[0].knobs[6] + 10));
+    let others = (0..STEPS * TRACKS).filter(|i| new.patterns[0].tracks[i / STEPS][i % STEPS] != old.patterns[0].tracks[i / STEPS][i % STEPS]);
+    assert_eq!(others.count(), 1);
+    b.keys("\x08");
+    assert!(b.desk.studio.song == old);
+}
+
+/// Nothing large may go from light to dark and back more than three times a
+/// second. Tiles of 42 by 42 dots, and the whole screen; a change counts when a
+/// tenth of the dots turn over; eight ticks and a half are half a second.
+#[test]
+fn nothing_flashes() {
+    let mut p = Picture::new(336, 503);
+    let mut worst = (0, String::new());
+    let mut pages = BTreeMap::new();
+    for (n, song) in SONGS.iter().enumerate() {
+        for page in ["\x01", "0", "9", "\x03", "\x02"] {
+            let mut b = Bench::new(&Drawer::default());
+            b.desk.studio.page = Page::Songs;
+            b.desk.studio.pick = n;
+            b.keys("\n");
+            b.keys(page);
+            b.keys("\x03 ");
+            b.desk.studio.page = Page::Beat;
+            b.keys(page);
+            // Tile by tile: how dark, over 25 seconds.
+            let mut dark = vec![vec![]; 8 * 12 + 1];
+            for i in 0..400 {
+                if i % 97 == 96 && page == "0" {
+                    b.keys(["b", "n", "m", "3", "^^^"][i / 97 % 5]);
+                }
+                b.wait(1);
+                screens::draw(&b.desk.studio, &mut p);
+                let mut all = 0;
+                for (t, d) in dark[..96].iter_mut().enumerate() {
+                    let (x, y) = (t as i32 % 8 * 42, t as i32 / 8 * 42);
+                    let k = (0..42 * 42).filter(|i| p.get(x + i % 42, y + i / 42)).count();
+                    all += k;
+                    d.push(k as i32 * 100 / (42 * 42));
+                }
+                dark[96].push(all as i32 * 100 / (336 * 503));
+            }
+            for (t, d) in dark.iter().enumerate() {
+                // Turning points at least a tenth apart, in any second.
+                let mut turns = vec![];
+                let (mut last, mut up) = (d[0], None);
+                for (i, v) in d.iter().enumerate() {
+                    match up {
+                        _ if (v - last).abs() < 10 => {
+                            // Follow on in the same direction.
+                            if up == Some(true) && *v > last || up == Some(false) && *v < last {
+                                last = *v;
+                            }
+                        }
+                        _ => {
+                            let now = *v > last;
+                            if up != Some(now) {
+                                turns.push(i);
+                            }
+                            up = Some(now);
+                            last = *v;
+                        }
+                    }
+                }
+                let most = turns.iter().map(|a| turns.iter().filter(|b| (*a..a + 16).contains(b)).count()).max().unwrap_or(0);
+                let w = pages.entry(page).or_insert(0);
+                *w = most.max(*w);
+                if most > worst.0 {
+                    worst = (most, format!("{} page {page:?} tile {t}", song.name));
+                }
+            }
+        }
+    }
+    println!("most turns in a second: {worst:?} {pages:?}");
+    // Three flashes are six turns.
+    assert!(worst.0 <= 6, "{worst:?}");
+}
+
+/// What it takes in memory, and to send the pictures.
+#[test]
+fn it_is_small_and_quick() {
+    MINE.with(|m| m.set(true));
+    WATCH.store(true, SeqCst);
+    let mut b = Bench::new(&Drawer::default());
+    let (mut p, mut shown) = (Picture::new(336, 503), Picture::new(336, 503));
+    let mut d = Dice(5);
+    for _ in 0..3000 {
+        b.key(random_key(&mut d));
+        b.wait(1);
+        screens::draw(&b.desk.studio, &mut p);
+        p.changes(&mut shown, |_, _| {});
+    }
+    WATCH.store(false, SeqCst);
+    // The files are on flash, not in memory.
+    let files: usize = b.desk.studio.shelf.len() * 5000;
+    println!("most memory: {} KB", PEAK.load(SeqCst) / 1024);
+    assert!(PEAK.load(SeqCst) - files.min(100_000) < 300 * 1024);
+
+    for page in ["\x01", "0", "9", "\x03", "\x02"] {
+        b.desk.studio.page = Page::Songs;
+        b.desk.studio.pick = 1;
+        b.keys("\n");
+        if b.desk.studio.playing() {
+            b.keys(" ");
+        }
+        b.keys("0 ");
+        b.desk.studio.page = Page::Beat;
+        b.keys(page);
+        b.wait(200);
+        let (mut boxes, mut dots, mut most) = (0, 0, 0);
+        for _ in 0..200 {
+            b.wait(1);
+            screens::draw(&b.desk.studio, &mut p);
+            let mut now = 0;
+            p.changes(&mut shown, |a, _| {
+                boxes += 1;
+                now += 1;
+                dots += (a.x1 - a.x0) * (a.y1 - a.y0);
+            });
+            most = most.max(now);
+        }
+        println!("{:?} playing: {} boxes and {} dots a tick, at most {most} boxes", b.desk.studio.page, boxes / 200, dots / 200);
+    }
+}

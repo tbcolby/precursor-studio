@@ -1,0 +1,873 @@
+//! Every screen, drawn into a [`Picture`].
+// A track or a step is its number here: it picks the place on the screen too.
+#![allow(clippy::needless_range_loop)]
+
+use alloc::format;
+use alloc::string::{String, ToString};
+
+use crate::math::{sin30, SHAPES};
+use crate::picture::{area, Area, Face, Ink, Picture};
+use crate::song::*;
+use crate::songs::SONGS;
+use crate::studio::*;
+use crate::voice::{kind, ratio, Kind};
+
+use Face::{Big, Bold, Huge, Small};
+use Ink::{Dark, Flip, Grey, Light, Mist};
+
+const HEAD: i32 = 28;
+const FOOT: i32 = 26;
+
+pub fn draw(s: &Studio, p: &mut Picture) {
+    p.clear();
+    match s.page {
+        Page::Beat => beat(s, p),
+        Page::Sound => sound(s, p),
+        Page::Song => song(s, p),
+        Page::Songs => songs(s, p),
+        Page::Mixer => mixer(s, p),
+        Page::Stage => stage(s, p),
+        Page::Help => return help(p),
+    }
+    header(s, p);
+    footer(s, p);
+    if s.asking {
+        let own = s.shelf.get(s.pick.wrapping_sub(SONGS.len() + 1)).map_or("this song", |n| n.as_str());
+        question(p, &format!("Delete {own}?"), "It can't be brought back.", "Enter: delete   Any other key: keep it");
+    }
+    if let Some(name) = &s.naming {
+        let a = question(p, "Name of the song", "", "Enter: keep it   F4: as it was");
+        let line = area(a.x0 + 16, a.y0 + 36, a.x1 - a.x0 - 32, 26);
+        p.frame(line, 1, Dark);
+        let x = p.text(line.x0 + 8, line.y0 + 9, Bold, Dark, name);
+        p.fill(area(x + 1, line.y0 + 6, 2, 14), Dark);
+    }
+}
+
+/// A box in the middle, for a question.
+fn question(p: &mut Picture, title: &str, more: &str, keys: &str) -> Area {
+    let (w, h) = p.size();
+    let a = area(22, h / 2 - 54, w - 44, 104);
+    p.pill(area(a.x0 - 4, a.y0 - 4, w - 36, 112), Light);
+    p.pill(a, Dark);
+    p.pill(a.inside(2), Light);
+    p.text(a.x0 + 16, a.y0 + 16, Bold, Dark, title);
+    p.text(a.x0 + 16, a.y0 + 38, Small, Dark, more);
+    p.text(a.x0 + 16, a.y1 - 24, Small, Dark, keys);
+    a
+}
+
+fn header(s: &Studio, p: &mut Picture) {
+    let w = p.size().0;
+    p.fill(area(0, 0, w, HEAD), Dark);
+    let h = &s.song.head;
+    p.text(10, 10, Bold, Light, h.name.as_str());
+    let mut x = w - 10;
+    let mut put = |face, t: &str| {
+        x -= Picture::width(t, face);
+        p.text(x, 10, face, Light, t);
+        x -= 12;
+    };
+    put(Bold, if s.playing() { "▶" } else { "■" });
+    put(Small, &format!("{} bpm", h.tempo));
+    if s.playing() && s.look.song {
+        put(Small, &format!("row {} of {}", s.look.row + 1, h.row_count));
+    }
+    if s.silent {
+        put(Small, "no sound here");
+    }
+    if s.write {
+        put(Bold, "● writing");
+    }
+}
+
+fn footer(s: &Studio, p: &mut Picture) {
+    let (w, h) = p.size();
+    let y = h - FOOT;
+    p.fill(area(0, y, w, 1), Dark);
+    let back = if s.page == Page::Beat { "Leave" } else { "Back" };
+    let mut before = false;
+    let third = if matches!(s.page, Page::Song | Page::Songs) { "Songs" } else { "Song" };
+    for (i, (name, on)) in
+        [("Beat", s.page == Page::Beat), ("Sound", s.page == Page::Sound), (third, matches!(s.page, Page::Song | Page::Songs)), (back, false)]
+            .into_iter()
+            .enumerate()
+    {
+        let a = area(i as i32 * w / 4, y, w / 4, FOOT);
+        if on {
+            p.fill(a, Dark);
+        }
+        if i > 0 && !on && !before {
+            p.fill(area(a.x0, y + 7, 1, FOOT - 13), Dark);
+        }
+        before = on;
+        let ink = if on { Light } else { Dark };
+        let key = format!("F{}", i + 1);
+        let wide = Picture::width(&key, Small) + 6 + Picture::width(name, Bold);
+        let x = p.text(a.x0 + (w / 4 - wide) / 2, y + 9, Small, ink, &key);
+        p.text(x + 5, y + 9, Bold, ink, name);
+    }
+    let hint = match s.page {
+        _ if !s.say.is_empty() => s.say.as_str(),
+        Page::Beat if s.top => "Enter: into the pattern   C: copy   V: paste",
+        Page::Beat if s.playing() => "Space: stop   Enter: step on or off   ?: all keys",
+        Page::Beat => "Space: play   Enter: step on or off   ?: all keys",
+        Page::Sound if s.hold => "↑↓ change this step only   v: let go",
+        Page::Sound => "←→ choose   ↑↓ turn   v: only this step   ?: keys",
+        Page::Song if s.setting == Some(0) => "Enter: type a name   ←→↑↓ move",
+        Page::Song if s.setting.is_some() => "n m: less, more   ←→↑↓ move",
+        Page::Song => "n m: change   Enter: add a row   Backspace: remove",
+        Page::Songs => "Enter: open   Backspace: delete your own",
+        Page::Mixer => "↑↓ level   n m: echo   Enter: silent or not",
+        _ => "1-8: silence one   ↑↓ sweep   Enter: sweep off",
+    };
+    p.text(10, y - 15, Small, Dark, hint);
+}
+
+fn key_cap(p: &mut Picture, x: i32, y: i32, c: &str) {
+    p.pill(area(x, y, 13, 15), Dark);
+    p.middle(x + 7, y + 4, Small, Light, c);
+}
+
+// ---- Beat ----
+
+const GRID: i32 = 72;
+const TALL: i32 = 28;
+const LEFT: i32 = 62;
+
+/// Left edge of a step: sixteen of 16 dots, and a little air after each beat.
+fn step_x(i: usize) -> i32 { LEFT + i as i32 * 16 + i as i32 / 4 * 4 }
+
+fn beat(s: &Studio, p: &mut Picture) {
+    let w = p.size().0;
+    // Patterns.
+    for i in 0..PATTERNS {
+        let a = area(8 + i as i32 * 20 + i as i32 / 4, 36, 18, 20);
+        let full = !s.song.patterns[i].is_empty();
+        let here = i == s.pattern as usize;
+        if here {
+            p.pill(a, Dark);
+        } else if full {
+            p.pill(a, Dark);
+            p.pill(a.inside(1), Light);
+        }
+        let ink = if here { Light } else { Dark };
+        if full || here {
+            p.middle(a.x0 + 9, a.y0 + 6, Small, ink, &Studio::pattern_label(i as u8));
+        } else {
+            p.fill(area(a.x0 + 8, a.y0 + 9, 2, 2), Dark);
+        }
+        if s.playing() && s.look.pattern == i as u8 {
+            p.fill(area(a.x0, a.y1 + 2, 18, 3), Dark);
+        } else if s.queued == Some(i as u8) {
+            p.fill(area(a.x0, a.y1 + 2, 18, 3), Grey);
+        }
+        if s.top && here {
+            p.frame(area(a.x0 - 3, a.y0 - 3, 24, 26), 2, Dark);
+        }
+    }
+    let heard = s.heard_step();
+    if let Some(i) = heard {
+        p.fill(area(step_x(i) + 1, GRID - 6, 14, 3), Dark);
+    }
+    for t in 0..TRACKS {
+        let y = GRID + t as i32 * TALL;
+        let here = t == s.track && !s.top;
+        let muted = s.mutes >> t & 1 == 1;
+        if here {
+            p.pill(area(4, y + 2, 54, TALL - 4), Dark);
+        }
+        let ink = if here { Light } else { Dark };
+        p.text(8, y + 9, Small, ink, &(t + 1).to_string());
+        let x = p.text(17, y + 9, if here { Bold } else { Small }, ink, TRACK_NAMES[t]);
+        if muted {
+            p.fill(area(8, y + 13, x - 8, 1), ink);
+        }
+        let line = &s.song.patterns[s.pattern as usize].tracks[t];
+        let (low, high) = line.iter().filter(|s| s.on()).fold((HIGH, LOW), |(a, b), s| (a.min(s.note), b.max(s.note)));
+        for (i, step) in line.iter().enumerate() {
+            let a = area(step_x(i), y + 1, 15, TALL - 3);
+            if step.on() {
+                cell(p, a, step, t < DRUMS, low, high, line, i, muted);
+            } else {
+                p.fill(area(a.x0 + 7, a.y1 - 4, 2, 2), Dark);
+            }
+            if heard == Some(i) {
+                p.fill(area(a.x0, a.y1, 15, 1), Dark);
+            }
+        }
+        if t == DRUMS - 1 {
+            p.fill(area(LEFT, y + TALL - 1, 268, 1), Grey);
+        }
+    }
+    if !s.top {
+        let a = area(step_x(s.step) - 1, GRID + s.track as i32 * TALL, 17, TALL - 1);
+        p.frame(area(a.x0 - 1, a.y0 - 1, 19, TALL + 1), 1, Light);
+        p.frame(a, 2, Dark);
+    }
+    // What the step is.
+    let y = GRID + 8 * TALL + 9;
+    details(s, p, y);
+    piano(s, p, area(8, y + 45, w - 16, 104));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cell(p: &mut Picture, a: Area, step: &Step, drum: bool, low: u8, high: u8, line: &Line, i: usize, muted: bool) {
+    let ink = if muted { Grey } else { Dark };
+    let h = a.y1 - a.y0;
+    if drum {
+        // As tall as it is loud, split into its hits.
+        let tall = 6 + step.loud as i32 * (h - 8) / 100;
+        let n = step.roll.clamp(1, 4) as i32;
+        let each = (12 - (n - 1)) / n;
+        for k in 0..n {
+            p.fill(area(a.x0 + 2 + k * (each + 1), a.y1 - 2 - tall, each, tall), ink);
+        }
+    } else {
+        // Higher notes sit higher; the bar is as long as the note.
+        let span = (high - low).max(7) as i32;
+        let y = a.y1 - 7 - (step.note - low) as i32 * (h - 10) / span;
+        let until = line[i + 1..].iter().position(Step::on).map_or(STEPS, |n| i + 1 + n);
+        let end = (i + (step.long as usize).div_ceil(2)).min(until).max(i + 1) - 1;
+        let right = step_x(end) + if step.long < 2 { 8 } else { 14 };
+        let thick = if step.loud > 85 { 5 } else if step.loud > 55 { 4 } else { 3 };
+        let n = CHORDS_ABOVE[step.chord as usize % CHORDS_ABOVE.len()].len() as i32;
+        if n > 1 {
+            for k in 0..n.min(4) {
+                p.fill(area(a.x0 + 1, a.y1 - 4 - k * 5, right - a.x0 - 1, 3), ink);
+            }
+        } else {
+            p.fill(area(a.x0 + 1, y, right - a.x0 - 1, thick), ink);
+            for k in 1..step.roll as i32 {
+                p.fill(area(a.x0 + 1 + k * 13 / step.roll as i32, y, 1, thick), Light);
+            }
+        }
+        if step.slide {
+            p.line((a.x0 - 3, y + 4), (a.x0 + 1, y), ink);
+        }
+    }
+    if step.held.iter().any(|h| *h != FREE) {
+        p.fill(area(a.x0 + 6, a.y0, 4, 2), Dark);
+        p.fill(area(a.x0 + 7, a.y0 + 2, 2, 1), Dark);
+    }
+}
+
+fn long_text(long: u8) -> String {
+    match (long / 2, long % 2) {
+        (0, _) => "half".into(),
+        (n, 0) => n.to_string(),
+        (n, _) => format!("{n} 1/2"),
+    }
+}
+
+/// "F#3".
+fn full_note(note: u8) -> String { format!("{}{}", note_name(note), octave(note)) }
+
+fn details(s: &Studio, p: &mut Picture, y: i32) {
+    let w = p.size().0;
+    let step = s.here();
+    let n = s.details();
+    p.fill(area(8, y, w - 16, 1), Dark);
+    if s.top || !step.on() {
+        let t = if s.top {
+            format!("Pattern {}. ←→ picks another.", Studio::pattern_label(s.pattern))
+        } else {
+            format!("Step {} is empty. Enter puts {} here.", s.step + 1, TRACK_NAMES[s.track].to_lowercase())
+        };
+        p.text(8, y + 16, Small, Dark, &t);
+        return;
+    }
+    let wide = (w - 16) / n as i32;
+    for i in 0..n {
+        let value = match i {
+            0 if s.track < DRUMS => match step.note as i32 - 60 {
+                0 => "as is".into(),
+                n if n > 0 => format!("+{n}"),
+                n => n.to_string(),
+            },
+            0 => full_note(step.note),
+            1 => step.loud.to_string(),
+            2 => long_text(step.long),
+            3 => step.roll.to_string(),
+            4 => if step.slide { "yes" } else { "no" }.into(),
+            _ => CHORD_NAMES[step.chord as usize % CHORD_NAMES.len()].into(),
+        };
+        let a = area(8 + i as i32 * wide, y + 5, wide - 3, 32);
+        let on = i == s.detail.min(n - 1);
+        if on {
+            p.pill(a, Dark);
+        }
+        let ink = if on { Light } else { Dark };
+        p.text(a.x0 + 6, a.y0 + 5, Small, ink, if i == 0 && s.track < DRUMS { "Tune" } else { DETAILS[i] });
+        p.text(a.x0 + 6, a.y0 + 18, Bold, ink, &value);
+    }
+}
+
+/// The two rows of letters, as whatever they play.
+fn piano(s: &Studio, p: &mut Picture, a: Area) {
+    let struck = |c: char| s.struck == Some(c);
+    // The note the track plays right now lights up too.
+    let sounding = s.playing().then(|| s.song.patterns[s.look.pattern as usize % PATTERNS].tracks[s.track][s.look.step as usize % STEPS]);
+    let now = sounding.filter(|x| x.on() && s.mutes >> s.track & 1 == 0).map(|x| x.note);
+    if s.track < DRUMS {
+        for (i, (c, up)) in LOWER.chars().zip(UPPER.chars()).take(DRUMS).enumerate() {
+            let b = area(a.x0 + i as i32 * 80, a.y0 + 8, 76, 78);
+            let on = struck(c) || struck(up);
+            p.pill(b, Dark);
+            if !on {
+                p.pill(b.inside(if i == s.track { 3 } else { 1 }), Light);
+            }
+            let ink = if on { Light } else { Dark };
+            p.middle(b.x0 + 38, b.y0 + 16, Bold, ink, TRACK_NAMES[i]);
+            key_cap(p, b.x0 + 18, b.y0 + 48, &c.to_string());
+            key_cap(p, b.x0 + 44, b.y0 + 48, &up.to_string());
+            p.middle(b.x0 + 25, b.y0 + 35, Small, ink, "soft");
+            p.middle(b.x0 + 51, b.y0 + 35, Small, ink, "loud");
+        }
+        return;
+    }
+    let h = &s.song.head;
+    if h.scale > 0 {
+        // Only the notes that fit.
+        for (row, keys) in [UPPER, LOWER].into_iter().enumerate() {
+            for (i, c) in keys.chars().enumerate() {
+                let b = area(a.x0 + i as i32 * 32 + row as i32 * 8, a.y0 + 14 + row as i32 * 41, 30, 38);
+                let Some((_, note)) = s.letter(c) else { continue };
+                let on = struck(c) || now == Some(note);
+                p.pill(b, Dark);
+                if !on {
+                    p.pill(b.inside(if note % 12 == h.root { 3 } else { 1 }), Light);
+                }
+                let ink = if on { Light } else { Dark };
+                p.middle(b.x0 + 15, b.y0 + 8, Bold, ink, note_name(note));
+                p.middle(b.x0 + 15, b.y0 + 24, Small, ink, &c.to_string());
+            }
+        }
+        let t = format!("{} {}, from {}", note_name(h.root), SCALES[h.scale as usize].0, s.letter('a').map_or(String::new(), |n| full_note(n.1)));
+        p.text(a.x0, a.y0 + 1, Small, Dark, &t);
+        p.right(a.x1, a.y0 + 1, Small, Dark, "z x: lower, higher");
+        return;
+    }
+    p.text(a.x0, a.y0 + 1, Small, Dark, &format!("Any note, from {}", s.letter('a').map_or(String::new(), |n| full_note(n.1))));
+    p.right(a.x1, a.y0 + 1, Small, Dark, "z x: lower, higher");
+    let white = |i: i32| area(a.x0 + i * 35 + 2, a.y0 + 14, 34, 80);
+    for (i, c) in LOWER.chars().enumerate() {
+        let b = white(i as i32);
+        let note = s.letter(c);
+        let on = struck(c) || note.is_some_and(|n| now == Some(n.1));
+        p.pill(b, Dark);
+        if !on {
+            p.pill(b.inside(1), Light);
+        }
+        p.middle(b.x0 + 17, b.y1 - 14, Small, if on { Light } else { Dark }, &c.to_string());
+    }
+    for (c, at) in [('w', 1), ('e', 2), ('t', 4), ('y', 5), ('u', 6), ('o', 8), ('p', 9)] {
+        let b = area(white(at).x0 - 12, a.y0 + 14, 23, 48);
+        let on = struck(c) || s.letter(c).is_some_and(|n| now == Some(n.1));
+        p.fill(b, Dark);
+        if on {
+            p.fill(b.inside(2), Light);
+        }
+        p.middle(b.x0 + 12, b.y1 - 14, Small, if on { Dark } else { Light }, &c.to_string());
+    }
+}
+
+// ---- Sound ----
+
+/// What a knob says.
+fn reading(patch: &Patch, k: usize) -> String {
+    let v = patch.knobs[k];
+    match (patch.machine, k) {
+        (Machine::Wave, 0) => {
+            let at = v as usize * (SHAPES.len() - 1);
+            SHAPES[(at + 50) / 100].into()
+        }
+        (Machine::Fm, 0) => ratio(v).1.into(),
+        (_, knob::KIND) => match kind(v) {
+            Kind::Low => "low",
+            Kind::Band => "band",
+            Kind::High => "high",
+        }
+        .into(),
+        (_, knob::WOBBLE) if v == 50 => "off".into(),
+        (_, knob::WOBBLE) if v < 50 => format!("cut {}", (50 - v) * 2),
+        (_, knob::WOBBLE) => format!("tune {}", (v - 50) * 2),
+        (_, knob::SWEEP) => match v as i32 * 2 - 100 {
+            0 => "off".into(),
+            n if n > 0 => format!("+{n}"),
+            n => n.to_string(),
+        },
+        _ => v.to_string(),
+    }
+}
+
+fn sound(s: &Studio, p: &mut Picture) {
+    let w = p.size().0;
+    let patch = s.patch_here();
+    let y = HEAD + 10;
+    p.text(10, y + 2, Big, Dark, &format!("{} {}", s.track + 1, TRACK_NAMES[s.track]));
+    let known = crate::kit::ALL.iter().find(|k| k.1 == s.song.head.patches[s.track]).map_or("your own", |k| k.0);
+    for (i, (name, value)) in [("Ready-made", known), ("Machine", patch.machine.name())].into_iter().enumerate() {
+        let a = area(w - 186 + i as i32 * 92, y - 4, 86, 32);
+        let on = s.place == i;
+        p.pill(a, Dark);
+        if !on {
+            p.pill(a.inside(1), Light);
+        }
+        let ink = if on { Light } else { Dark };
+        p.text(a.x0 + 7, a.y0 + 5, Small, ink, name);
+        p.text(a.x0 + 7, a.y0 + 18, Bold, ink, value);
+    }
+    // One or two waves close up, and the whole note.
+    let y = HEAD + 46;
+    let (close, whole) = (area(10, y, 114, 92), area(130, y, w - 140, 92));
+    for (a, t) in [(close, "close up"), (whole, "the whole note")] {
+        p.pill(a, Dark);
+        p.text(a.x0 + 7, a.y0 + 6, Small, Light, t);
+    }
+    let mid = y + 54;
+    let most = |v: &[(i16, i16)]| v.iter().map(|x| (x.0 as i32).max(-(x.1 as i32))).max().unwrap_or(0).max(600);
+    let half = s.close.len() / 2;
+    if half > 0 {
+        let one = |i: usize| s.close[i].0 as i32 + s.close[i].1 as i32;
+        // Begin where the wave goes up through the middle, so that it stands still.
+        let from = (1..half).find(|i| one(*i - 1) <= 0 && one(*i) > 0).unwrap_or(0);
+        let top = most(&s.close);
+        let at = |i: usize| (close.x0 + 2 + i as i32, mid - one(from + i) * 32 / top);
+        for i in 1..half.min(110) {
+            let (a, b) = (at(i - 1), at(i));
+            p.line(a, b, Light);
+            p.line((a.0, a.1 + 1), (b.0, b.1 + 1), Light);
+        }
+    }
+    let top = most(&s.shape);
+    let room = whole.x1 - whole.x0 - 8;
+    for x in 0..room {
+        if let Some((hi, lo)) = s.shape.get((x as usize * s.shape.len()) / room as usize) {
+            let (hi, lo) = (*hi as i32 * 32 / top, *lo as i32 * 32 / top);
+            p.fill(area(whole.x0 + 4 + x, mid - hi, 1, hi - lo + 1), Light);
+        }
+    }
+    // Sixteen knobs.
+    let y = HEAD + 150;
+    for k in 0..KNOBS {
+        let a = area(8 + k as i32 % 4 * 81, y + k as i32 / 4 * 59, 77, 56);
+        let on = s.place == k + 2;
+        if on {
+            p.pill(a, Dark);
+        }
+        let ink = if on { Light } else { Dark };
+        dial(p, a.x0 + 18, a.y0 + 33, 13, patch.knobs[k], ink);
+        p.text(a.x0 + 6, a.y0 + 5, Small, ink, patch.name(k));
+        p.text(a.x0 + 35, a.y0 + 30, if k == knob::WOBBLE || k == 0 { Small } else { Bold }, ink, &reading(&patch, k));
+        if s.here().held(k).is_some() {
+            p.fill(area(a.x1 - 11, a.y0 + 5, 6, 6), ink);
+        }
+    }
+    let y = y + 4 * 59 + 3;
+    let t = if s.hold {
+        format!("Holding step {}: knobs change this step only.", s.step + 1)
+    } else if s.track < DRUMS {
+        "a s d f play the drums. Space plays the beat.".into()
+    } else {
+        "Letters play it. z x: lower, higher.".into()
+    };
+    p.text(10, y, if s.hold { Bold } else { Small }, Dark, &t);
+}
+
+fn dial(p: &mut Picture, x: i32, y: i32, r: i32, v: u8, ink: Ink) {
+    let back = if ink == Dark { Light } else { Dark };
+    p.disc(x, y, r, ink);
+    p.disc(x, y, r - 1, back);
+    // From lower left over the top to lower right.
+    let turn = ((v as i64 * 270 / 100 + 225) << 32) / 360;
+    let (sx, cy) = (sin30(turn as u32) as i64, sin30((turn + (1 << 30)) as u32) as i64);
+    let at = |r: i32| (x + ((sx * r as i64 + (1 << 29)) >> 30) as i32, y - ((cy * r as i64 + (1 << 29)) >> 30) as i32);
+    let (a, b) = (at(r / 4), at(r - 2));
+    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        p.line((a.0 + dx, a.1 + dy), (b.0 + dx, b.1 + dy), ink);
+    }
+}
+
+// ---- Song ----
+
+fn time_text(seconds: u32) -> String { format!("{}:{:02}", seconds / 60, seconds % 60) }
+
+fn song(s: &Studio, p: &mut Picture) {
+    let (w, h) = p.size();
+    let head = &s.song.head;
+    for (i, name) in SETTINGS.iter().enumerate() {
+        let a = area(8 + i as i32 % 2 * 162, HEAD + 6 + i as i32 / 2 * 25, 158, 23);
+        let on = s.setting == Some(i);
+        if on {
+            p.pill(a, Dark);
+        } else {
+            p.fill(area(a.x0 + 4, a.y1, 150, 1), Grey);
+        }
+        let ink = if on { Light } else { Dark };
+        let value = match i {
+            0 => head.name.as_str().into(),
+            1 => head.tempo.to_string(),
+            2 => note_name(head.root).into(),
+            3 => SCALES[head.scale as usize % SCALES.len()].0.into(),
+            4 => head.swing.to_string(),
+            5 => head.duck.to_string(),
+            6 => ECHOES[head.echo as usize % ECHOES.len()].1.to_string(),
+            _ => head.again.to_string(),
+        };
+        p.text(a.x0 + 6, a.y0 + 8, Small, ink, name);
+        p.right(a.x1 - 6, a.y0 + 8, Bold, ink, &value);
+    }
+    let y = HEAD + 116;
+    for (x, t) in [(10, "Row"), (42, "Pattern"), (90, "Times"), (130, "Higher")] {
+        p.text(x, y, Small, Dark, t);
+    }
+    let dot = |t: usize| 184 + t as i32 * 18 + (t >= DRUMS) as i32 * 4;
+    for t in 0..TRACKS {
+        p.middle(dot(t) + 6, y, Small, Dark, &(t + 1).to_string());
+    }
+    p.fill(area(8, y + 12, w - 16, 1), Dark);
+    let top = y + 16;
+    let bottom = h - FOOT - 38;
+    let fit = ((bottom - top) / 21).max(1) as usize;
+    let count = head.row_count as usize;
+    let first = s.row.saturating_sub(fit / 2).min(count.saturating_sub(fit));
+    for i in first..count.min(first + fit) {
+        let r = head.rows[i];
+        let y = top + (i - first) as i32 * 21;
+        let here = i == s.row && s.setting.is_none();
+        let heard = s.playing() && s.look.song && s.look.row as usize == i;
+        if heard {
+            p.text(1, y + 7, Small, Dark, "▶");
+        }
+        p.text(12, y + 7, Small, Dark, &(i + 1).to_string());
+        let shift = match r.shift {
+            0 => "·".into(),
+            n if n > 0 => format!("+{n}"),
+            n => n.to_string(),
+        };
+        let fields = [(42, 34, Studio::pattern_label(r.pattern)), (90, 28, format!("x{}", r.times)), (130, 34, shift)];
+        for (k, (x, wide, t)) in fields.iter().enumerate() {
+            let on = here && s.column == k;
+            if on {
+                p.pill(area(*x - 5, y + 1, *wide + 4, 19), Dark);
+            }
+            p.text(*x, y + 7, if k == 0 { Bold } else { Small }, if on { Light } else { Dark }, t);
+        }
+        if heard && r.times > 1 {
+            p.fill(area(90, y + 17, 24 * (s.look.time as i32 + 1).min(r.times as i32) / r.times as i32, 2), Dark);
+        }
+        for t in 0..TRACKS {
+            let a = area(dot(t), y + 4, 13, 13);
+            if r.mutes >> t & 1 == 0 {
+                p.pill(a, Dark);
+            } else {
+                p.fill(area(a.x0 + 5, a.y0 + 5, 3, 3), Dark);
+            }
+            if here && s.column == t + 3 {
+                p.frame(area(a.x0 - 2, a.y0 - 2, 17, 17), 1, Dark);
+            }
+        }
+        if here {
+            p.fill(area(8, y + 20, w - 16, 1), Grey);
+        }
+    }
+    let t = format!("{} of {ROWS} rows, {} bars, {}", count, s.song.bars(), time_text(s.song.seconds()));
+    p.fill(area(8, bottom + 2, w - 16, 1), Dark);
+    p.text(10, bottom + 8, Small, Dark, &t);
+    p.right(w - 10, bottom + 8, Small, Dark, "F3: more songs");
+}
+
+fn songs(s: &Studio, p: &mut Picture) {
+    let (w, h) = p.size();
+    let top = HEAD + 10;
+    let tall = 33;
+    let fit = ((h - FOOT - 22 - top) / tall).max(1) as usize;
+    let n = s.picks();
+    let first = s.pick.saturating_sub(fit / 2).min(n.saturating_sub(fit));
+    for i in first..n.min(first + fit) {
+        let a = area(8, top + (i - first) as i32 * tall, w - 16, tall - 3);
+        let on = i == s.pick;
+        if on {
+            p.pill(a, Dark);
+        } else {
+            p.fill(area(a.x0 + 6, a.y1 + 1, w - 28, 1), Grey);
+        }
+        let ink = if on { Light } else { Dark };
+        let (name, about) = match i.checked_sub(SONGS.len()) {
+            None => (SONGS[i].name, SONGS[i].about),
+            Some(0) => ("New song", "Eight sounds and an empty pattern"),
+            Some(k) => (s.shelf[k - 1].as_str(), "Your own"),
+        };
+        p.text(a.x0 + 26, a.y0 + 5, Bold, ink, name);
+        p.text(a.x0 + 26, a.y0 + 18, Small, ink, about);
+        let sign = if i < SONGS.len() { "♪" } else if i == SONGS.len() { "+" } else { "●" };
+        p.text(a.x0 + 9, a.y0 + 10, Bold, ink, sign);
+    }
+}
+
+// ---- Mixer ----
+
+fn mixer(s: &Studio, p: &mut Picture) {
+    let h = p.size().1;
+    let (top, bottom) = (HEAD + 40, h - FOOT - 88);
+    for t in 0..TRACKS {
+        let x = 8 + t as i32 * 40;
+        let on = t == s.track;
+        let muted = s.mutes >> t & 1 == 1;
+        let k = &s.song.head.patches[t].knobs;
+        if on {
+            p.pill(area(x, HEAD + 8, 38, 26), Dark);
+        }
+        let ink = if on { Light } else { Dark };
+        p.middle(x + 19, HEAD + 12, Bold, ink, &(t + 1).to_string());
+        p.middle(x + 19, HEAD + 23, Small, ink, TRACK_NAMES[t]);
+        // The level, and beside it what is heard.
+        let long = bottom - top;
+        let y = bottom - long * k[knob::LEVEL] as i32 / 100;
+        p.fill(area(x + 12, top, 2, long), Dark);
+        for i in 0..=10 {
+            p.fill(area(x + 7, top + long * i / 10, 4, 1), Dark);
+        }
+        p.pill(area(x + 4, y - 6, 18, 13), Dark);
+        p.fill(area(x + 7, y, 12, 1), Light);
+        let heard = if muted { 0 } else { s.meters[t] as i32 };
+        let lit = heard * 16 / 256;
+        for i in 0..16 {
+            let a = area(x + 28, bottom - (i + 1) * long / 16 + 2, 4, long / 16 - 3);
+            if i < lit { p.fill(a, Dark) } else { p.fill(area(a.x0, a.y1 - 1, 4, 1), Dark) }
+        }
+        p.middle(x + 19, bottom + 8, Small, Dark, &k[knob::LEVEL].to_string());
+        dial(p, x + 19, bottom + 34, 11, k[knob::ECHO], Dark);
+        p.middle(x + 19, bottom + 49, Small, Dark, if muted { "silent" } else { "echo" });
+        if muted {
+            p.fill(area(x + 2, bottom + 47, 34, 12), Flip);
+        }
+    }
+}
+
+// ---- Stage ----
+
+/// How far a dancer is off the ground, moments after a hit.
+const HOP: [i32; 5] = [0, 2, 8, 11, 6];
+
+fn stage(s: &Studio, p: &mut Picture) {
+    let (w, h) = p.size();
+    // Two rows of four, the drums in front.
+    let floor = [HEAD + 122, HEAD + 256];
+    for (row, y) in floor.into_iter().enumerate() {
+        p.fill(area(8, y, w - 16, 2), Dark);
+        p.fill(area(8, y + 2, w - 16, 5), Mist);
+        for i in 0..4 {
+            let t = if row == 0 { DRUMS + i } else { i };
+            dancer(s, p, t, 48 + i as i32 * 80, y);
+        }
+    }
+    // What is heard, as a line.
+    let y = floor[1] + 24;
+    let band = area(8, y, w - 16, 54);
+    p.pill(band, Dark);
+    let from = |i: usize| s.scope[(s.scope_at + i) % 256] as i32;
+    let start = (1..60).find(|i| from(*i - 1) <= 0 && from(*i) > 0).unwrap_or(0);
+    // In columns of four dots: chunky, and quick to send.
+    for i in 0..76usize {
+        let (a, b) = (from(start + i * 5 / 2) * 23 / 128, from(start + (i + 1) * 5 / 2) * 23 / 128);
+        p.fill(area(band.x0 + 8 + i as i32 * 4, y + 26 - a.max(b), 4, (a - b).abs() + 2), Light);
+    }
+    // The hands on the mix.
+    let y = band.y1 + 10;
+    for (i, (key, name)) in [("b", "Drums out"), ("n", "Stutter"), ("m", "Into echo")].into_iter().enumerate() {
+        let a = area(8 + i as i32 * 108, y, 104, 24);
+        p.pill(a, Dark);
+        let on = s.tricks[i];
+        if !on {
+            p.pill(a.inside(1), Light);
+        }
+        key_cap(p, a.x0 + 6, a.y0 + 5, key);
+        if on {
+            p.frame(area(a.x0 + 5, a.y0 + 4, 15, 17), 1, Light);
+        }
+        p.text(a.x0 + 26, a.y0 + 8, Bold, if on { Light } else { Dark }, name);
+    }
+    let y = y + 31;
+    p.text(10, y + 2, Small, Dark, "Duller");
+    p.right(w - 10, y + 2, Small, Dark, "Thinner");
+    let (l, r) = (54, w - 60);
+    p.fill(area(l, y + 5, r - l, 2), Dark);
+    p.fill(area((l + r) / 2, y + 1, 1, 10), Dark);
+    p.disc((l + r) / 2 + s.sweep * (r - l) / 200, y + 5, 5, Dark);
+    // How far the song is.
+    let y = (y + 17).min(h - FOOT - 26);
+    let all = s.song.bars().max(1) as i32;
+    let mut x = 10;
+    let mut done = 0;
+    for (i, r) in s.song.head.rows[..s.song.head.row_count as usize].iter().enumerate() {
+        done += r.times as i32;
+        let next = 10 + done * (w - 20) / all;
+        let passed = s.playing() && s.look.song && i < s.look.row as usize;
+        let here = s.playing() && s.look.song && i == s.look.row as usize;
+        p.fill(area(x, y, next - x - 1, 4), if passed || here { Dark } else { Mist });
+        if here {
+            p.fill(area(x, y - 2, next - x - 1, 2), Dark);
+        }
+        x = next;
+    }
+}
+
+/// One of the eight, standing on `y`. A silenced one sits down and sleeps.
+fn dancer(s: &Studio, p: &mut Picture, t: usize, x: i32, floor: i32) {
+    let asleep = s.mutes >> t & 1 == 1;
+    let hop = if asleep { 0 } else { HOP[s.hops[t] as usize % HOP.len()] };
+    let loud = if asleep || !s.playing() { 0 } else { s.meters[t] as i32 };
+    let legs = if asleep { 3 } else { 16 };
+    // Bodies: half width, height, and how round.
+    let (half, tall) = [(27, 46), (24, 38), (22, 30), (18, 34), (22, 62), (17, 56), (20, 48), (30, 40)][t];
+    let base = floor - legs - hop;
+    let top = base - tall;
+    let lean = if s.hop_side[t] { 3 } else { -3 } * (hop > 0) as i32;
+    // Legs bend as it lands.
+    if !asleep {
+        for side in [-1, 1] {
+            let foot = x + side * (half / 2 + 2);
+            let hip = x + side * half / 2 + lean;
+            p.line((hip, base - 2), (foot, floor - 2 - hop / 2), Dark);
+            p.line((hip + 1, base - 2), (foot + 1, floor - 2 - hop / 2), Dark);
+            p.fill(area(foot - 3 + side * 2, floor - 3 - hop / 2, 7, 3), Dark);
+        }
+        // Arms go up with the hop.
+        for side in [-1, 1] {
+            let shoulder = (x + lean + side * (half - 2), top + tall / 2);
+            let hand = (shoulder.0 + side * 9, shoulder.1 + 8 - hop * 2);
+            p.line(shoulder, hand, Dark);
+            p.line((shoulder.0, shoulder.1 + 1), (hand.0, hand.1 + 1), Dark);
+            p.disc(hand.0, hand.1, 2, Dark);
+        }
+    }
+    let x = x + lean;
+    let body = area(x - half, top, half * 2, tall);
+    match t {
+        // A drum, a tin, a cymbal, a pebble, a pear, a candle, a cat, a piano.
+        0 => {
+            p.disc(x, top + tall / 2, tall / 2 + 3, Dark);
+            p.ring(x, top + tall / 2, tall / 2, 1, Light);
+        }
+        1 => {
+            p.pill(body, Dark);
+            p.fill(area(body.x0 + 2, top + 5, half * 2 - 4, 1), Light);
+            p.fill(area(body.x0 + 2, base - 6, half * 2 - 4, 1), Light);
+        }
+        2 => {
+            // The lid lifts while it rings.
+            p.disc(x, top + 18, 14, Dark);
+            let up = (loud / 40).min(4);
+            p.pill(area(x - 28, top + 4 - up, 56, 5), Dark);
+            p.pill(area(x - 6, top - up, 12, 5), Dark);
+            p.fill(area(x - 26, top + 9, 52, 1), Dark);
+        }
+        3 => p.disc(x, top + tall / 2, tall / 2, Dark),
+        4 => {
+            p.disc(x, base - 20, 22, Dark);
+            p.pill(area(x - 13, top, 26, tall - 14), Dark);
+        }
+        5 => {
+            p.pill(body, Dark);
+            // A flame.
+            let up = 4 + loud / 30;
+            for i in 0..up {
+                let wide = (up - i) / 2;
+                p.fill(area(x - wide, top - 2 - i, 2 * wide + 1, 1), Dark);
+            }
+        }
+        6 => {
+            p.pill(body, Dark);
+            for i in 0..11 {
+                p.fill(area(x - half + 1, top - i, 11 - i, 1), Dark);
+                p.fill(area(x + half - 1 - (11 - i), top - i, 11 - i, 1), Dark);
+            }
+        }
+        _ => {
+            p.pill(body, Dark);
+            for i in 0..8 {
+                p.fill(area(body.x0 + 4 + i * 7, base - 12, 5, 9), Light);
+            }
+        }
+    }
+    // The face.
+    let y = match t {
+        2 => top + 14,
+        4 => top + 12,
+        _ => top + tall / 3,
+    };
+    for side in [-1, 1] {
+        let e = x + side * if t == 0 || t == 7 { 9 } else { 6 };
+        if asleep {
+            p.fill(area(e - 3, y + 1, 6, 1), Light);
+        } else {
+            p.disc(e, y, 3, Light);
+            p.fill(area(e + lean.signum(), y, 2, 2), Dark);
+        }
+    }
+    let open = if asleep { 1 } else { 2 + loud / 32 };
+    let wide = if t == 0 || t == 7 { 7 } else { 5 };
+    p.pill(area(x - wide, y + 7, wide * 2, open.max(2)), Light);
+    if asleep {
+        p.text(x + half - 4, top - 14, Small, Dark, "z");
+        p.text(x + half + 3, top - 22, Bold, Dark, "z");
+    }
+    p.middle(48 + (t % DRUMS) as i32 * 80, floor + 10, Small, Dark, &format!("{} {}", t + 1, TRACK_NAMES[t]));
+}
+
+// ---- Help ----
+
+fn help(p: &mut Picture) {
+    let w = p.size().0;
+    p.fill(area(0, 0, w, HEAD), Dark);
+    p.text(10, 10, Bold, Light, "All keys");
+    p.right(w - 10, 10, Small, Light, "Any key: back");
+    let lines: [(&str, &str); 24] = [
+        ("space", "Play and stop"),
+        ("a to l", "Play notes, low row"),
+        ("q to p", "Play notes, high row. Drums: loud"),
+        ("z x", "Lower, higher"),
+        ("1 to 8", "Go to a track"),
+        ("9", "Mixer"),
+        ("0", "Stage"),
+        ("!", "Silence this track"),
+        (", .", "Undo, do it again"),
+        ("", "Beat"),
+        ("Enter", "Put a step, or take it away"),
+        ("c", "Write what you play"),
+        ("b", "Next thing about a step"),
+        ("n m", "Less, more. N M: a lot"),
+        ("v", "Hold a step: knobs change only it"),
+        ("C V", "Copy, paste a track or pattern"),
+        ("", "Sound"),
+        ("←→ ↑↓", "Choose a knob, turn it"),
+        ("n m", "Turn it by one"),
+        ("Enter", "One row of knobs down"),
+        ("", "Stage"),
+        ("b n m", "Drums out, stutter, into the echo"),
+        ("↑↓", "Sweep the whole mix"),
+        ("F4", "Back. From Beat: leave"),
+    ];
+    let mut y = HEAD + 12;
+    for (key, what) in lines {
+        if key.is_empty() {
+            p.text(10, y + 4, Bold, Dark, what);
+            p.fill(area(56, y + 8, w - 66, 1), Dark);
+            y += 20;
+        } else {
+            p.text(14, y, Bold, Dark, key);
+            p.text(84, y, Small, Dark, what);
+            y += 19;
+        }
+    }
+}
+
+/// The picture shown before anything else is ready.
+pub fn hello(p: &mut Picture) {
+    let (w, h) = p.size();
+    p.clear();
+    p.middle(w / 2, h / 2 - 30, Huge, Dark, "Studio");
+    p.middle(w / 2, h / 2 + 12, Small, Dark, "Warming up");
+}

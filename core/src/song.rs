@@ -20,7 +20,7 @@ pub const CHORDS: usize = 7;
 pub const LOW: u8 = 24;
 pub const HIGH: u8 = 96;
 
-pub const TRACK_NAMES: [&str; TRACKS] = ["Kick", "Snare", "Hat", "Perc", "Bass", "Lead", "Second", "Chord"];
+pub const TRACK_NAMES: [&str; TRACKS] = ["Kick", "Snare", "Hat", "Perc", "Bass", "Lead", "Duet", "Chord"];
 
 /// What makes the sound before the filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

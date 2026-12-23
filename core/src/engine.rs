@@ -81,6 +81,8 @@ pub struct Engine {
     length: i32,
     /// Notes started, for noise that differs from hit to hit.
     count: u32,
+    /// A step already played by hand: (track, step).
+    skip: Option<(u8, u8)>,
     // Played by hand.
     pub mutes: u8,
     tricks: [bool; 3],
@@ -131,6 +133,7 @@ impl Engine {
             until: 0,
             length: 1,
             count: 0,
+            skip: None,
             mutes: 0,
             tricks: [false; 3],
             stutter: 0,
@@ -154,7 +157,7 @@ impl Engine {
             looks: [Look::default(); LOOKS],
             hits: [0; TRACKS],
             scope: [0; 256],
-            quiet: 0,
+            quiet: u32::MAX / 2,
         }
     }
 
@@ -174,6 +177,7 @@ impl Engine {
         (self.duck, self.ducked, self.count, self.sweep) = (0, ONE, 0, 0);
         (self.step, self.until, self.time, self.next) = (0, 0, 0, None);
         self.tricks = [false; 3];
+        self.skip = None;
         // What sounded until now fades from where it was.
         self.tail = if self.quiet() { 0 } else { self.last };
         self.given = BLOCK;
@@ -217,6 +221,10 @@ impl Engine {
         let n = self.as_note(&step, 0);
         self.strike(track, &n);
     }
+
+    /// The next time this step comes on this track, leave it out: it was just
+    /// played by hand, a little early.
+    pub fn skip(&mut self, track: u8, step: u8) { self.skip = Some((track, step)); }
 
     pub fn trick(&mut self, t: Trick) {
         self.tricks[t as usize] ^= true;
@@ -319,6 +327,7 @@ impl Engine {
     }
 
     fn strike(&mut self, track: usize, n: &Note) {
+        self.quiet = 0;
         self.count += 1;
         self.voices[track].start(n, &self.song.head.patches[track], self.count);
         self.hits[track] = self.hits[track].wrapping_add(1);
@@ -338,6 +347,10 @@ impl Engine {
         for track in 0..TRACKS {
             let s = self.song.patterns[self.pattern as usize].tracks[track][shown as usize];
             if !s.on() || mutes >> track & 1 == 1 {
+                continue;
+            }
+            if self.skip == Some((track as u8, shown)) {
+                self.skip = None;
                 continue;
             }
             let mut n = self.as_note(&s, if track < DRUMS { 0 } else { row.shift as i32 });

@@ -83,7 +83,7 @@ fn no_whistles() {
 fn jump(x: &[i32]) -> i32 { x.windows(2).map(|w| (w[1] - w[0]).abs()).max().unwrap_or(0) }
 
 /// Starting, starting again in the middle, and letting go: never a bigger jump
-/// from one sample to the next than the sound itself has while it goes on, give
+/// from one sample to the next than these notes have while they go on, give
 /// or take a thirtieth of full loudness.
 #[test]
 fn no_clicks() {
@@ -112,8 +112,9 @@ fn no_clicks() {
                     assert!(!v.on() || quick > 0, "still on");
                     v.start(&note(n, 100_000), &p, 1);
                 }
-                let own = jump(&steady);
-                assert!(worst as f64 <= own as f64 * 1.2 + 1000.0, "{name} note {n} release {quick}: {worst} against {own}");
+                // Notes up to four higher were played too, and they move faster.
+                let own = (0..5).map(|up| jump(&lab.play(&p, note(n + up, 100_000), 3200)[1600..])).max().unwrap().max(jump(&steady));
+                assert!(worst <= own + 1000, "{name} note {n} release {quick}: {worst} against {own}");
             }
         }
     }

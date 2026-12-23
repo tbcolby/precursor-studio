@@ -15,3 +15,9 @@ pub mod picture;
 pub mod song;
 pub mod songs;
 pub mod voice;
+#[cfg(feature = "screens")]
+pub mod desk;
+#[cfg(feature = "screens")]
+pub mod screens;
+#[cfg(feature = "screens")]
+pub mod studio;
