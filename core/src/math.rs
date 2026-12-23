@@ -16,8 +16,9 @@ pub fn sin30(phase: u32) -> i32 {
     let t = (x * 1_686_629_713) >> 30;
     let t2 = (t * t) >> 30;
     let mut sum = 1i64 << 30;
-    for k in [110, 72, 42, 20, 6] {
-        sum = (1 << 30) - ((t2 * sum) >> 30) / k;
+    // One part in 110, 72, 42, 20 and 6: a division costs the device far more.
+    for part in [39_045_158i64, 59_652_324, 102_261_126, 214_748_365, 715_827_883] {
+        sum = (1 << 30) - ((((t2 * sum) >> 30) * part) >> 32);
     }
     let s = ((t * sum) >> 30).min(1 << 30) as i32;
     if quarter >= 2 { -s } else { s }
@@ -65,7 +66,7 @@ pub fn loudness(knob: u8) -> i32 {
 pub fn blocks(knob: u8) -> i32 { exp2(knob.min(100) as i32 * 7864) >> 8 }
 
 /// What is left after one block of something that halves in `blocks` / 256 blocks. Times 2^30.
-pub fn fade(blocks: i32) -> i32 { exp2(-((1i64 << 24) / blocks.max(1) as i64).min(1 << 20) as i32) << 14 }
+pub fn fade(blocks: i32) -> i32 { exp2(-((1 << 24) / blocks.max(16))) << 14 }
 
 /// `a` times `b`, where `b` is a part of 2^30.
 #[inline(always)]
@@ -78,6 +79,17 @@ pub const SHAPES: [&str; 7] = ["sine", "triangle", "saw", "square", "pulse", "or
 /// octave there is a duller one, so that nothing ever goes past 4 kHz.
 const LEVELS: [(u32, u32); 12] =
     [(90, 9), (64, 9), (45, 9), (32, 9), (22, 8), (16, 8), (11, 8), (8, 7), (5, 7), (4, 7), (2, 7), (1, 7)];
+/// The fastest a phase may move for each level: its last overtone at 3850 Hz, which
+/// leaves a little room for a pitch that wobbles.
+const FASTEST: [u32; 12] = {
+    let mut f = [0; 12];
+    let mut i = 0;
+    while i < 12 {
+        f[i] = 2_066_953_011 / LEVELS[i].0;
+        i += 1;
+    }
+    f
+};
 const SHAPE_LEN: usize = 4 * 512 + 3 * 256 + 5 * 128;
 const SINE_BITS: u32 = 10;
 
@@ -134,6 +146,7 @@ impl Tables {
         let sine: Vec<i16> = (0..=n).map(|i| (sin30((i << (32 - SINE_BITS)) as u32) / 32770) as i16).collect();
         let mut waves = Vec::with_capacity(SHAPES.len() * SHAPE_LEN);
         let mut sum = alloc::vec![0i64; 512];
+        let fine: Vec<i32> = (0..512u32).map(|i| sin30(i << 23)).collect();
         for shape in 0..SHAPES.len() {
             for (most, bits) in LEVELS {
                 // The same power in every shape and level.
@@ -145,11 +158,11 @@ impl Tables {
                     let strong = overtone(shape, h) as i64;
                     if strong != 0 {
                         for (i, s) in sum[..len].iter_mut().enumerate() {
-                            *s += (sin30((i as u32 * h) << (32 - bits)) as i64 * strong) >> 16;
+                            *s += (fine[(i as u32 * h) as usize % len << (9 - bits)] as i64 * strong) >> 16;
                         }
                     }
                 }
-                waves.extend(sum[..len].iter().map(|s| (s * 13000 / level >> 14).clamp(-32767, 32767) as i16));
+                waves.extend(sum[..len].iter().map(|s| ((s * 13000 / level) >> 14).clamp(-32767, 32767) as i16));
             }
         }
         Self { sine, waves }
@@ -164,14 +177,16 @@ impl Tables {
         a + (((b - a) * part) >> 15)
     }
 
+    /// The same without looking between two entries: for metal, where nobody can tell.
+    #[inline(always)]
+    pub fn rough_sin(&self, phase: u32) -> i32 { self.sine[(phase >> (32 - SINE_BITS)) as usize] as i32 }
+
     /// The richest table of a shape that stays below half the sample rate.
     pub fn wave(&self, shape: usize, step: u32) -> Wave<'_> {
         let mut at = shape.min(SHAPES.len() - 1) * SHAPE_LEN;
-        // 3850 Hz: a little room for a pitch that wobbles.
-        let top = 2_066_953_011u64;
-        for (i, (most, bits)) in LEVELS.iter().enumerate() {
+        for (i, (_, bits)) in LEVELS.iter().enumerate() {
             let len = 1usize << bits;
-            if step as u64 * *most as u64 <= top || i + 1 == LEVELS.len() {
+            if step <= FASTEST[i] || i + 1 == LEVELS.len() {
                 return Wave { table: &self.waves[at..at + len], shift: 32 - bits };
             }
             at += len;
@@ -188,6 +203,20 @@ impl Wave<'_> {
         let mask = self.table.len() - 1;
         let (a, b) = (self.table[i & mask] as i32, self.table[(i + 1) & mask] as i32);
         a + (((b - a) * part) >> 15)
+    }
+
+    /// Between this and `other`, which has the same length; `mix` is a part of 128.
+    #[inline(always)]
+    pub fn between(&self, other: &Wave, mix: i32, phase: u32) -> i32 {
+        let i = (phase >> self.shift) as usize;
+        let part = ((phase >> (self.shift - 15)) & 0x7fff) as i32;
+        let mask = self.table.len() - 1;
+        let (i, j) = (i & mask, (i + 1) & mask);
+        let two = &other.table[..=mask];
+        let (a, b) = (self.table[i] as i32, two[i] as i32);
+        let a = a + (((self.table[j] as i32 - a) * part) >> 15);
+        let b = b + (((two[j] as i32 - b) * part) >> 15);
+        a + (((b - a) * mix) >> 7)
     }
 }
 

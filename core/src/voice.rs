@@ -58,7 +58,7 @@ pub fn claps(knob: u8) -> u8 { 1 + knob / 26 }
 pub fn cutoff(knob: u8) -> i32 { (34 << 8) + knob as i32 * 72 * SEMITONE / 100 }
 
 /// Phase steps of the wobble: 0.1 to 14 turns a second.
-pub fn wobble_step(knob: u8) -> u32 { (53_687u64 * exp2(knob as i32 * 4680) as u64 >> 16) as u32 }
+pub fn wobble_step(knob: u8) -> u32 { ((53_687u64 * exp2(knob as i32 * 4680) as u64) >> 16) as u32 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -94,11 +94,22 @@ impl Bend {
         let sc = (s * c) >> 30;
         let over = (1i64 << 30) + ((sc * damp as i64) >> 14);
         let r = (u32::MAX / (over >> 14) as u32) as i64; // times 2^16
-        Bend { a1: (((c * c) >> 30) * r >> 16) as i32, a2: (sc * r >> 16) as i32, a3: (((s * s) >> 30) * r >> 16) as i32, damp }
+        Bend { a1: ((((c * c) >> 30) * r) >> 16) as i32, a2: ((sc * r) >> 16) as i32, a3: ((((s * s) >> 30) * r) >> 16) as i32, damp }
     }
 }
 
 impl Filter {
+    /// The low part alone, which costs less.
+    #[inline(always)]
+    fn low(&mut self, x: i32, k: &Bend) -> i32 {
+        let v3 = (x << 4) - self.b;
+        let v1 = mul30(self.a, k.a1) + mul30(v3, k.a2);
+        let v2 = self.b + mul30(self.a, k.a2) + mul30(v3, k.a3);
+        self.a = 2 * v1 - self.a;
+        self.b = 2 * v2 - self.b;
+        v2 >> 4
+    }
+
     /// Low, band and high parts of one sample.
     #[inline(always)]
     pub fn run(&mut self, x: i32, k: &Bend) -> (i32, i32, i32) {
@@ -113,6 +124,65 @@ impl Filter {
     }
 }
 
+/// What follows from the knobs alone, worked out again only when one is turned.
+#[derive(Clone, Copy, Default)]
+struct Set {
+    knobs: [u8; KNOBS],
+    /// How much the attack adds in a block, and what decay, release and bending keep.
+    attack: i32,
+    decay: i32,
+    release: i32,
+    own: i32,
+    level: i32,
+    wobble: u32,
+}
+
+impl Set {
+    fn new(machine: Machine, knobs: [u8; KNOBS]) -> Self {
+        let k = &knobs;
+        Set {
+            attack: ((1 << 30) / blocks(k[knob::ATTACK]).max(256)) << 8,
+            decay: fade(blocks(k[knob::DECAY])),
+            release: fade(blocks(k[knob::RELEASE]).max(800)),
+            // The bending envelope has a knob of its own.
+            own: fade(match machine {
+                Machine::Drum => blocks(part(k[2], 55)),
+                Machine::Fm if k[2] > 0 => blocks(100 - part(k[2], 65)),
+                _ => 1 << 24,
+            }),
+            level: loudness(k[knob::LEVEL]),
+            wobble: wobble_step(k[knob::SPEED]) << 4,
+            knobs,
+        }
+    }
+}
+
+/// How a string loops, worked out again only when it changes.
+#[derive(Clone, Copy, Default)]
+struct Loop {
+    /// Pitch, brightness and ring it was made for.
+    made_for: (u32, u8, i32),
+    whole: usize,
+    pass: i32,
+    keep: i32,
+    soft: i32,
+}
+
+impl Loop {
+    fn new(step: u32, bright: u8, ring: i32) -> Self {
+        let (whole, pass, period) = length(step);
+        // What is left after one turn, if the note halves in `ring` / 256 blocks.
+        let half = ring as i64 * BLOCK as i64 / 256;
+        let keep = exp2(-(period as i64 * 256 / half.max(1)).min(1 << 20) as i32) << 14;
+        // Duller strings lose their high overtones in the loop. Never so much
+        // that the lowest one goes more than twice as fast as asked.
+        let c = sin30(step.wrapping_add(1 << 30)) as i64;
+        let lost = ((1i64 << 30) - keep as i64) * 256 / (((1i64 << 30) - c) >> 8).max(1);
+        let soft = ((100 - bright as i64) * 65).min(lost >> 3).clamp(0, 8192) as i32; // times 2^14 for the pair
+        Loop { made_for: (step, bright, ring), whole, pass, keep, soft }
+    }
+}
+
 /// What one note of a chord needs to remember.
 #[derive(Clone, Copy, Default)]
 struct Osc {
@@ -124,6 +194,7 @@ struct Osc {
     /// The string's last two samples.
     past: [i32; 2],
     at: usize,
+    turn: Loop,
 }
 
 /// A note as asked for.
@@ -145,6 +216,7 @@ pub struct Voice {
     /// Loudness envelope and the one that bends, times 2^30.
     env: i32,
     bend: i32,
+    set: Set,
     left: u32,
     pitch: i32,
     target: i32,
@@ -175,6 +247,7 @@ impl Voice {
             stage: Stage::Off,
             env: 0,
             bend: 0,
+            set: Set::default(),
             left: 0,
             pitch: 0,
             target: 0,
@@ -245,6 +318,7 @@ impl Voice {
         self.lfo = 0;
         self.filter = Filter::default();
         self.noise = Noise::new(seed);
+        self.set = Set::default();
         let k = patch.with(&n.held);
         self.claps = if patch.machine == Machine::Noise { claps(k[2]) - 1 } else { 0 };
         self.until_clap = apart(k[3]);
@@ -292,9 +366,10 @@ impl Voice {
                 power += (*x as i64 * *x as i64) as u64;
             }
             let rms = isqrt(power / len as u64).max(1) as i32;
+            // Seven more bits, so that a quiet string doesn't get stuck.
+            let up = (9500 << 15) / rms;
             for x in &mut line[..len] {
-                // Seven more bits, so that a quiet string doesn't get stuck.
-                *x = ((*x as i64 * (9500 << 7)) / rms as i64) as i32;
+                *x = ((*x as i64 * up as i64) >> 8) as i32;
             }
             self.osc[i].at = len;
         }
@@ -311,12 +386,14 @@ impl Voice {
             let k = patch.with(&self.held);
             self.sound(patch.machine, &k, t, out);
         }
-        for x in out.iter_mut() {
-            *x += self.rest;
-            self.rest -= (self.rest >> 6) + (self.rest > 0) as i32;
-        }
-        if self.rest.abs() <= 1 {
-            self.rest = 0;
+        if self.rest != 0 {
+            for x in out.iter_mut() {
+                *x += self.rest;
+                self.rest -= (self.rest >> 6) + (self.rest > 0) as i32;
+            }
+            if self.rest.abs() <= 1 {
+                self.rest = 0;
+            }
         }
         true
     }
@@ -326,6 +403,10 @@ impl Voice {
         if self.stopped {
             k[knob::RELEASE] = k[knob::RELEASE].min(68);
         }
+        if self.set.knobs != k || self.set.attack == 0 {
+            self.set = Set::new(machine, k);
+        }
+        let set = self.set;
         let k = &k;
         // Envelopes.
         let drum = matches!(machine, Machine::Drum | Machine::Noise);
@@ -338,7 +419,7 @@ impl Voice {
         let one = 1 << 30;
         match self.stage {
             Stage::Attack => {
-                self.env = self.env.saturating_add(((one as i64) << 8).checked_div(blocks(k[knob::ATTACK]) as i64).unwrap_or(1 << 30).min(1 << 30) as i32).min(one);
+                self.env = self.env.saturating_add(set.attack).min(one);
                 if self.claps > 0 {
                     // Each clap starts loud and falls fast; the last one is the long one.
                     self.until_clap -= 256;
@@ -354,20 +435,13 @@ impl Voice {
             }
             Stage::Hold => {
                 let floor = if drum { 0 } else { k[knob::SUSTAIN] as i32 * (one / 100) };
-                self.env = floor + mul30(self.env - floor, fade(blocks(k[knob::DECAY])));
+                self.env = floor + mul30(self.env - floor, set.decay);
             }
-            Stage::Release => self.env = mul30(self.env, fade(blocks(k[knob::RELEASE]).max(800))),
+            Stage::Release => self.env = mul30(self.env, set.release),
             Stage::Off => {}
         }
-        // The bending envelope follows the decay for the filter, its own knob for the machine.
-        let own = match machine {
-            Machine::Drum => blocks(part(k[2], 55)),
-            Machine::Fm if k[2] == 0 => 1 << 24,
-            Machine::Fm => blocks(100 - part(k[2], 65)),
-            _ => 1 << 24,
-        };
         let bend = self.bend;
-        self.bend = mul30(self.bend, fade(own));
+        self.bend = mul30(self.bend, set.own);
 
         // Pitch.
         self.pitch += (self.target - self.pitch) >> 3;
@@ -375,7 +449,7 @@ impl Voice {
             self.pitch = self.target;
         }
         let wave = t.sin(self.lfo) >> 2; // 2^13 at most
-        self.lfo = self.lfo.wrapping_add(wobble_step(k[knob::SPEED]) << 4);
+        self.lfo = self.lfo.wrapping_add(set.wobble);
         // Below the middle the wobble moves the filter, above it the pitch.
         let far = k[knob::WOBBLE] as i32 - 50;
         let vibrato = if far > 0 { (wave * far) >> 11 } else { 0 };
@@ -395,24 +469,21 @@ impl Voice {
         let sweep = k[knob::SWEEP] as i32 - 50;
         lift += (((self.env >> 15) * sweep) >> 7) * 6 / 5; // five octaves at the ends
         let kind = kind(k[knob::KIND]);
+        let mut less = 256;
         if !(kind == Kind::Low && k[knob::CUT] == 100 && far >= 0 && sweep >= 0) {
             let f = Bend::new(cutoff(k[knob::CUT]) + lift, k[knob::PEAK]);
             // A peak adds loudness: take some back.
-            let less = 32768 / (128 + k[knob::PEAK] as i32);
-            for x in out.iter_mut() {
-                let (low, band, high) = self.filter.run(*x, &f);
-                *x = match kind {
-                    Kind::Low => low,
-                    Kind::Band => band * 2,
-                    Kind::High => high,
-                };
-                *x = (*x * (less >> 1)) >> 7;
+            less = 32768 / (128 + k[knob::PEAK] as i32);
+            match kind {
+                Kind::Low => out.iter_mut().for_each(|x| *x = self.filter.low(*x, &f)),
+                Kind::Band => out.iter_mut().for_each(|x| *x = self.filter.run(*x, &f).1 * 2),
+                Kind::High => out.iter_mut().for_each(|x| *x = self.filter.run(*x, &f).2),
             }
         }
 
         // Loudness, a straight line across the block.
-        let gain = ((self.env >> 15) as i64 * self.loud as i64 >> 15) as i32;
-        let gain = ((gain as i64 * loudness(k[knob::LEVEL]) as i64) >> 15) as i32;
+        let gain = (((self.env >> 15) as i64 * self.loud as i64) >> 15) as i32;
+        let gain = (((gain as i64 * set.level as i64) >> 15) as i32 * less) >> 8;
         let by = (gain - self.gain) / BLOCK as i32;
         let mut g = self.gain;
         for x in out.iter_mut() {
@@ -447,7 +518,7 @@ impl Voice {
             step += by;
             o.a = o.a.wrapping_add(step as u32);
             let body = (t.sin(o.a) * tone) >> 15;
-            let air = if hiss > 0 { (self.noise.sample() * hiss * 3 / 4) / 100 } else { 0 };
+            let air = if hiss > 0 { (self.noise.sample() * hiss) >> 7 } else { 0 };
             *x = body + air;
         }
     }
@@ -456,8 +527,8 @@ impl Voice {
         /// Six bars of metal, in 256ths of the lowest.
         const BARS: [u32; 6] = [256, 343, 392, 456, 556, 637];
         let base = step_of((72 << 8) + k[0] as i32 * 24 * SEMITONE / 100 + self.pitch - 60 * SEMITONE).min(805_306_368);
-        let ring = k[1] as i32;
-        let hiss = 100 - ring;
+        let ring = k[1] as i32 * 128 / 100;
+        let hiss = 100 - k[1] as i32;
         // The phases of three bars live in each of two oscillators.
         let mut p = [self.osc[0].a, self.osc[0].b, self.osc[0].c, self.osc[1].a, self.osc[1].b, self.osc[1].c];
         let mut by = BARS.map(|b| (base >> 8) * b);
@@ -468,11 +539,11 @@ impl Voice {
             if ring > 0 {
                 for (p, by) in p.iter_mut().zip(by) {
                     *p = p.wrapping_add(by);
-                    sum += t.sin(*p);
+                    sum += t.rough_sin(*p);
                 }
-                sum = (sum >> 2) * ring / 100;
+                sum = (sum >> 2) * ring >> 7;
             }
-            *x = sum + self.noise.sample() * hiss / 128;
+            *x = sum + ((self.noise.sample() * hiss) >> 7);
         }
         [self.osc[0].a, self.osc[0].b, self.osc[0].c, self.osc[1].a, self.osc[1].b, self.osc[1].c] = p;
     }
@@ -492,17 +563,10 @@ impl Voice {
             let (one, two) = (t.wave(shape, s2), t.wave(shape + (mix > 0) as usize, s2));
             for x in out.iter_mut() {
                 o.a = o.a.wrapping_add(s1);
-                let mut v = one.at(o.a);
-                if mix > 0 {
-                    v += ((two.at(o.a) - v) * mix) >> 7;
-                }
+                let mut v = if mix > 0 { one.between(&two, mix, o.a) } else { one.at(o.a) };
                 if wide > 0 {
                     o.b = o.b.wrapping_add(s2);
-                    let mut w = one.at(o.b);
-                    if mix > 0 {
-                        w += ((two.at(o.b) - w) * mix) >> 7;
-                    }
-                    v += w;
+                    v += if mix > 0 { one.between(&two, mix, o.b) } else { one.at(o.b) };
                 }
                 *x += (v * share) >> 7;
             }
@@ -527,15 +591,15 @@ impl Voice {
         let ratio = ratio(k[0]).0 as u64;
         let share = CROWD[n - 1] * 3 / 4;
         // Depth in turns times 2^17; at 100 the wave is pushed 1.1 turns.
-        let want = ((k[1] as i64 * k[1] as i64 * 15) * (bend >> 15) as i64 >> 15) as i32;
+        let want = (((k[1] as i64 * k[1] as i64 * 15) * (bend >> 15) as i64) >> 15) as i32;
         let from = self.depth;
         for (o, above) in self.osc[..n].iter_mut().zip(self.above) {
             let s = step_of(pitch + *above as i32 * SEMITONE);
             let m = (s as u64 * ratio) >> 8;
             // Every side tone sits one step of the bending wave further out. Only
             // as much bending as keeps them below 4 kHz.
-            let top = 2_093_796_556u64;
-            let room = (top.saturating_sub(s as u64) * 256 / m.max(1)).min(4096) as i32;
+            let top = 2_093_796_556u32;
+            let room = (top.saturating_sub(s) / ((m >> 8) as u32).max(1)).min(4096) as i32;
             // A rough wave has overtones of its own, which need room too.
             let rough = (k[3] as i32 * 160).min((room - 512).max(0) * 6);
             let most = most_bend(room * 5000 / (5000 + rough));
@@ -561,18 +625,14 @@ impl Voice {
         let share = CROWD[n - 1];
         // How long the lowest overtone takes to halve, in samples.
         let ring = if self.stage == Stage::Release { blocks(k[knob::RELEASE]).max(1200) } else { blocks(40 + part(k[1], 60)) };
-        let half = ring as i64 * BLOCK as i64 / 256;
         let breath = k[3] as i32;
         for i in 0..n {
             let s = string_step(self.pitch + self.above[i] as i32 * SEMITONE);
-            let (whole, pass, period) = length(s);
-            let per_turn = exp2(-(period as i64 * 256 / half.max(1)).min(1 << 20) as i32) << 14;
-            // Duller strings lose their high overtones in the loop. Never so much
-            // that the lowest one goes more than twice as fast as asked.
-            let c = sin30(s.wrapping_add(1 << 30)) as i64;
-            let lost = ((1i64 << 30) - per_turn as i64) * 256 / (((1i64 << 30) - c) >> 8).max(1);
-            let soft = ((100 - k[0] as i64) * 65).min(lost >> 3).clamp(0, 8192) as i32; // times 2^14 for the pair
             let o = &mut self.osc[i];
+            if o.turn.made_for != (s, k[0], ring) {
+                o.turn = Loop::new(s, k[0], ring);
+            }
+            let Loop { whole, pass, keep, soft, .. } = o.turn;
             let line = &mut self.strings[i * STRING..(i + 1) * STRING];
             for x in out.iter_mut() {
                 let v = line[(o.at + STRING - whole) % STRING];
@@ -583,7 +643,7 @@ impl Voice {
                 // All-pass: late by the part of a sample that is missing.
                 let y = o.last + mul30(mixed, pass);
                 o.last = mixed - mul30(y, pass);
-                let mut back = mul30(y, per_turn);
+                let mut back = mul30(y, keep);
                 if breath > 0 {
                     back += self.noise.sample() * breath / 4;
                     back -= back >> 8;

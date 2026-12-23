@@ -228,7 +228,7 @@ impl Engine {
     /// Below 0 the mix gets duller, above it thinner. -100..=100.
     pub fn sweep(&mut self, to: i32) { self.sweep = to.clamp(-100, 100); }
 
-    pub fn swept(&self) -> i32 { self.sweep }
+    pub fn sweeping(&self) -> i32 { self.sweep }
 
     /// Nothing to hear for about two seconds, and nothing to come.
     pub fn quiet(&self) -> bool { !self.playing && self.quiet > 1000 }
@@ -401,7 +401,7 @@ impl Engine {
         }
 
         // The kick pushes the others down for a moment.
-        self.duck = (self.duck as i64 * 31200 >> 15) as i32;
+        self.duck = ((self.duck as i64 * 31200) >> 15) as i32;
         let press = ONE - self.duck * self.song.head.duck as i32 / 110;
         let press = self.ducked + ((press - self.ducked) >> 1);
         let mut mix = [0i32; BLOCK];
@@ -419,9 +419,9 @@ impl Engine {
             let k = if throw && t >= DRUMS { 80 } else { v.echo(patch) as i32 };
             let share = k * k * 3; // of 32768
             let to = if t < DRUMS { &mut mix } else { &mut under };
-            for i in 0..BLOCK {
-                to[i] += buf[i];
-                send[i] += part(buf[i], share);
+            to.iter_mut().zip(&buf).for_each(|(to, x)| *to += x);
+            if share > 0 {
+                send.iter_mut().zip(&buf).for_each(|(to, x)| *to += (x * (share >> 5)) >> 10);
             }
         }
 
@@ -435,7 +435,7 @@ impl Engine {
             self.echo += step;
             let back = self.line[(self.at + ECHO - self.late) % ECHO] as i32;
             // Each time round a little duller, and without the deepest part.
-            self.dull += ((back << 8) - self.dull) * 5 >> 3;
+            self.dull += (((back << 8) - self.dull) * 5) >> 3;
             self.slow += (self.dull - self.slow) >> 6;
             let clean = (self.dull - self.slow) >> 8;
             let write = send[i] + part(clean, again);

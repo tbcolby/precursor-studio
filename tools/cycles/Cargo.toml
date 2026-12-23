@@ -1,0 +1,9 @@
+[package]
+name = "cycles"
+version = "0.1.0"
+edition = "2021"
+description = "Counts what the engine costs on the device's kind of processor"
+license = "Apache-2.0"
+
+[workspace]
+exclude = ["guest"]

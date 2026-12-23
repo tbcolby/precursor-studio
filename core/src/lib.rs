@@ -10,6 +10,8 @@ extern crate alloc;
 pub mod math;
 pub mod engine;
 pub mod kit;
+pub mod font;
+pub mod picture;
 pub mod song;
 pub mod songs;
 pub mod voice;

@@ -2,3 +2,6 @@ target/
 .DS_Store
 screenshots/
 Cargo.lock
+
+tools/cycles/target/
+tools/cycles/guest/target/
