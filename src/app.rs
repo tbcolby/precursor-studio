@@ -103,6 +103,7 @@ impl App {
             e.quiet()
         };
         self.desk.studio.silent = self.player.silent();
+        self.desk.studio.report = Some(self.player.report());
         if let (Some(s), false) = (&self.sound, quiet) {
             s.wake();
         }
@@ -133,6 +134,8 @@ impl App {
 
     /// The app is left: let the sound ring out, and save.
     pub fn on_background(&mut self) {
+        self.desk.studio.end_check();
+        self.desk.studio.conduct(&mut self.player.engine());
         self.player.engine().stop();
         self.desk.save();
         if let Some(s) = &self.sound {

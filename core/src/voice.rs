@@ -279,9 +279,6 @@ impl Voice {
 
     pub fn on(&self) -> bool { self.stage != Stage::Off || self.rest != 0 }
 
-    /// How loud it is now, 0..=255.
-    pub fn level(&self) -> u8 { if self.stage == Stage::Off { 0 } else { (self.gain >> 8).min(255) as u8 } }
-
     /// The echo knob as it is for the note that sounds.
     pub fn echo(&self, patch: &Patch) -> u8 {
         self.held.iter().find(|h| h.0 as usize == knob::ECHO).map_or(patch.knobs[knob::ECHO], |h| h.1)

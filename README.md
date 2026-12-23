@@ -2,7 +2,7 @@
 
 A music studio for [Precursor](https://precursor.dev) on the Xous OS: eight tracks, a grid you change while it plays, five ways to make a sound, and six songs to take apart. Every sound is worked out as it is needed, from whole numbers. There are no recordings in it.
 
-Status: builds against xous-core without warnings, clippy-clean, host tests pass (`cd core && cargo test`). It has not been run in an emulator yet. **The sound has never been heard on a real device.** An emulator has no sound either, so the part that feeds the audio chip is written from its source code and is untested. The music itself was checked by rendering it to files and measuring them.
+Status: builds against xous-core without warnings, clippy-clean, host tests pass (`cd core && cargo test`). It has run on the real Xous, with its real audio server, in an emulator of the whole device. That emulator has a model of the audio chip, made for this, that writes down every sample the loudspeaker would get. **It has never been heard on a real device.** What changed when: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it does
 
@@ -11,7 +11,8 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 - **Every step has its own note, loudness, length, number of hits, slide and, on the last track, chord.** `v` holds a step: the knobs then change that step and no other, up to three knobs a step.
 - **Sound** (F2): sixteen knobs and five machines. Drum, Noise, Wave, Bell and String. The wave is drawn as you turn. 26 ready-made sounds to start from.
 - **Song** (F3): up to 48 rows, each a pattern, how often, how much higher, and who plays. Tempo, key, scale, swing, echo, and how far the kick pushes the rest down.
-- **Mixer** (`9`) and **Stage** (`0`): eight performers who hop when they play. Send one to sleep, sweep the whole mix, take the drums out, stutter, or throw everything into the echo. The last three end by themselves at the next bar.
+- **Mixer** (`9`): levels, echo, loudness meters, and for the whole mix loudness, low, high and volume, behind a limiter that looks ahead. One key listens to what you play and balances the tracks. A sound check shows how well the sound gets out.
+- **Stage** (`0`): eight performers who hop when they play. Send one to sleep, sweep the whole mix, take the drums out, stutter, or throw everything into the echo. The last three end by themselves at the next bar.
 - **Undo** (`,`) and again (`.`) for every change to the open song, about 200 back.
 - **Six songs**, written for this app: Night bus, Glass stairs, Tin robots, Low tide, Market day, Last train.
 
@@ -45,7 +46,8 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 | Song | arrows, `n` `m` | Move, change |
 | | Enter, Backspace | Add a row, remove it |
 | Songs | Enter, Backspace | Open, delete one of your own (it asks) |
-| Mixer | ← →, ↑ ↓, `n` `m`, Enter | Track, level, echo, silent or not |
+| Mixer | ← →, ↑ ↓, `n` `m`, Enter | Track or dial, level, echo, silent or not |
+| | `b` `v` `c` | Balance the tracks, only this one, sound check |
 | Stage | ↑ ↓, Enter | Sweep the mix, sweep off |
 | | `b` `n` `m` | Drums out, stutter, into the echo |
 
@@ -67,6 +69,7 @@ On a computer, by the tests and by `tools/cycles`:
 |---|---|---|
 | `studio.songs` | `song.00` and on | One song each, 1 to 5 KB, with a version and a checksum |
 | | `open` | Which song was open |
+| | `volume` | One byte |
 
 - The six songs can't be changed. The first change makes a song of your own, named "My night bus" for example. There is room for 24.
 - Saved two seconds after the last key, a minute while music plays (writing might make it stumble), and on leaving the app.
@@ -79,7 +82,7 @@ On a computer, by the tests and by `tools/cycles`:
 - Never heard on a real device, and not timed on one.
 - Where there is no loudspeaker, in hosted mode for example, it plays in silence and says so. The tempo is then only roughly right.
 - 8,000 samples a second, one channel. Nothing above 4 kHz can be heard: hats and cymbals are darker than you may be used to.
-- On the device a key should be heard about 0.2 seconds later: six blocks of sound wait their turn, so that drawing never makes a gap.
+- On the device a key should be heard about 0.13 seconds later: three blocks of sound wait their turn, more if something holds it up.
 - One note at a time on each track, except the last, which plays chords of up to four.
 - Songs can't leave the device yet, neither as a sound file nor as a song.
 - The audio chip hands out what the microphone hears whenever it takes sound. Studio throws that away at once.
@@ -99,7 +102,8 @@ Host tests alone: `cd core && cargo test`. In `core/`, all songs as sound files:
 ```
 core/src/math.rs      sines, powers, wave tables, in whole numbers
 core/src/voice.rs     the five machines, filter, envelopes
-core/src/engine.rs    time, mixing, echo, stage tricks
+core/src/engine.rs    time, mixing, echo, stage tricks, limiter
+core/src/feed.rs      how much sound to keep ready
 core/src/song.rs      what a song is, and how it is written down
 core/src/songs.rs     the six songs
 core/src/kit.rs       ready-made sounds

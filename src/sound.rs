@@ -2,7 +2,8 @@
 //!
 //! The codec server plays blocks of 256 samples, 32 ms each, and holds up to 15.
 //! It calls back whenever fewer than six wait. A thread of our own keeps a few
-//! ready, so that drawing or saving never makes the music stop. Where there is
+//! ready (`studio_core::feed` says how many), so that drawing or saving never
+//! makes the music stop. Where there is
 //! no codec (hosted mode, a web page) nothing is fed, and the app moves the
 //! music along by itself without a sound.
 
@@ -11,8 +12,6 @@ use num_traits::{FromPrimitive, ToPrimitive};
 
 use crate::player::{Op, Player, Sound};
 
-/// Blocks kept ready: 190 ms. The codec asks again when one of them is gone.
-const READY: usize = 6;
 /// Of the codec's 16 places one always stays empty.
 const PLACES: usize = 15;
 
@@ -58,7 +57,8 @@ fn feed(sid: xous::SID, cid: xous::CID, player: &Player) {
                     player.give_up();
                     continue;
                 }
-                fill(&mut codec, &mut ring, player);
+                player.feed().begin(tt.elapsed_ms());
+                fill(&mut codec, &mut ring, player, &tt);
             }
             Some(Op::Room) if running => {
                 if player.engine().quiet() {
@@ -70,7 +70,7 @@ fn feed(sid: xous::SID, cid: xous::CID, player: &Player) {
                         set_up = false;
                     }
                 } else {
-                    fill(&mut codec, &mut ring, player);
+                    fill(&mut codec, &mut ring, player, &tt);
                 }
             }
             Some(Op::Rest) => {
@@ -85,24 +85,27 @@ fn feed(sid: xous::SID, cid: xous::CID, player: &Player) {
     }
 }
 
-/// Bring the number of waiting blocks up to [`READY`].
-fn fill(codec: &mut Codec, ring: &mut FrameRing, player: &Player) {
-    // Asked anew: calls may have piled up while we were busy.
-    let Ok((free, _)) = codec.free_frames() else { return };
-    let waiting = PLACES.saturating_sub(free);
-    if waiting >= READY {
-        return;
-    }
-    ring.clear();
-    for _ in waiting..READY {
+/// Hand over blocks until as many wait as the feed wants. One at a time: while
+/// one is worked out the others are played.
+fn fill(codec: &mut Codec, ring: &mut FrameRing, player: &Player, tt: &ticktimer_server::Ticktimer) {
+    // Never more than there are places, however slow it goes.
+    for _ in 0..PLACES {
+        // Asked anew: calls may have piled up while we were busy.
+        let Ok((free, _)) = codec.free_frames() else { return };
+        if !player.feed().wants(PLACES.saturating_sub(free), tt.elapsed_ms()) {
+            return;
+        }
         let mut samples = [0i16; FIFO_DEPTH];
         player.render(&mut samples);
         // The same on both sides.
-        let frame = samples.map(|s| s as u16 as u32 * 0x1_0001);
-        ring.nq_frame(frame).ok();
+        ring.clear();
+        ring.nq_frame(samples.map(|s| s as u16 as u32 * 0x1_0001)).ok();
+        let left = PLACES.saturating_sub(codec.free_frames().map_or(PLACES, |f| f.0));
+        let mut feed = player.feed();
+        feed.gives(left, tt.elapsed_ms());
+        player.set_late(feed.late());
+        drop(feed);
+        codec.swap_frames(ring).ok();
     }
-    codec.swap_frames(ring).ok();
-    // What comes back is the microphone. Nobody wants that.
-    ring.clear();
-    player.set_late((READY + 1) * FIFO_DEPTH);
+    // What comes back in the ring is the microphone. Nobody wants that.
 }

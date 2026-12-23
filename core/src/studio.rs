@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use precursor_appkit_core::keys::Key;
 
 use crate::engine::{Engine, From, Look, Trick};
+use crate::feed::Report;
 use crate::kit;
 use crate::song::*;
 use crate::songs::{pattern_name, SONGS};
@@ -25,6 +26,8 @@ pub enum Page {
     Songs,
     Mixer,
     Stage,
+    /// How the sound gets out.
+    Check,
     Help,
 }
 
@@ -43,6 +46,11 @@ enum Order {
     Mutes(u8),
     Trick(Trick),
     Sweep(i32),
+    Volume(u8),
+    /// Even out the levels from what was heard.
+    Balance,
+    /// The sound check plays, or is over.
+    Check(bool),
 }
 
 /// For whoever keeps the songs.
@@ -95,6 +103,13 @@ pub const DETAILS: [&str; 6] = ["Note", "Loud", "Long", "Hits", "Slide", "Chord"
 /// The settings above the rows of a song.
 pub const SETTINGS: [&str; 8] = ["Name", "Tempo", "Key", "Scale", "Swing", "Kick push", "Echo time", "Echo back"];
 
+/// The four dials at the end of the mixer, after the tracks.
+pub const WHOLE: [&str; 4] = ["Loud", "Low", "High", "Volume"];
+
+/// How loud each track is when a mix sounds right, as [`Engine::loud_was`] counts,
+/// taken from the songs that come with it. Only the distances matter.
+const RIGHT: [i32; TRACKS] = [2892, 3062, 2892, 2807, 2807, 3019, 2849, 2934];
+
 pub struct Studio {
     pub song: Song,
     /// The song as the engine and the past know it.
@@ -130,6 +145,13 @@ pub struct Studio {
     pub pick: usize,
     pub asking: bool,
     pub mutes: u8,
+    /// Only one track is to be heard: that one, and who was silent before.
+    only: Option<(u8, u8)>,
+    /// On the mixer: a track, or [`WHOLE`] of the mix.
+    pub fader: usize,
+    pub volume: u8,
+    pub report: Option<Report>,
+    pub checking: bool,
     pub sweep: i32,
     pub help_from: Page,
     /// Said once, until the next key.
@@ -156,6 +178,8 @@ pub struct Studio {
     pub hops: [u8; TRACKS],
     pub hop_side: [bool; TRACKS],
     hits: [u8; TRACKS],
+    /// How far the limiter holds the mix down, falling slowly.
+    pub squeeze: u8,
     /// How loud each track is: up at once, down slowly, so that nothing flickers.
     pub meters: [u8; TRACKS],
     ticks: u32,
@@ -205,10 +229,16 @@ impl Studio {
             pick: 0,
             asking: false,
             mutes: 0,
+            only: None,
+            fader: 0,
+            volume: 90,
+            squeeze: 0,
+            report: None,
+            checking: false,
             sweep: 0,
             help_from: Page::Beat,
             say: String::new(),
-            orders: Vec::new(),
+            orders: alloc::vec![Order::Volume(90)],
             wish: None,
             look: Look::default(),
             scope: [0; 256],
@@ -248,7 +278,7 @@ impl Studio {
             self.last[t] = written.map_or(start, |s| Step { held: [FREE; HELD], slide: false, roll: 1, ..s });
         }
         (self.track, self.step, self.top, self.row, self.column, self.setting) = (0, 0, false, 0, 0, None);
-        (self.hold, self.write, self.mutes, self.sweep) = (false, false, 0, 0);
+        (self.hold, self.write, self.mutes, self.sweep, self.only) = (false, false, 0, 0, None);
         self.shown_sound = None;
     }
 
@@ -304,8 +334,45 @@ impl Studio {
                 Order::Mutes(m) => e.mutes = m,
                 Order::Trick(t) => e.trick(t),
                 Order::Sweep(to) => e.sweep(to),
+                Order::Volume(v) => e.set_volume(v),
+                Order::Balance => self.balance(e),
+                Order::Check(true) => {
+                    e.sync(&Song::check());
+                    e.mutes = 0;
+                    e.play(From::Row(0));
+                }
+                Order::Check(false) => {
+                    e.stop();
+                    e.sync(&self.song);
+                    e.mutes = self.mutes;
+                }
             }
         }
+    }
+
+    /// Turn the levels so that the tracks are as far apart as in a good mix. The
+    /// whole stays about as loud as it was.
+    fn balance(&mut self, e: &mut Engine) {
+        let was = e.loud_was();
+        let off = |t: usize| was[t].map(|w| w - RIGHT[t]);
+        let known = (0..TRACKS).filter_map(off).count() as i32;
+        if known < 2 {
+            self.say = "Play a few bars first, so that it can listen.".into();
+            return;
+        }
+        let mean = (0..TRACKS).filter_map(off).sum::<i32>() / known;
+        for t in 0..TRACKS {
+            if let Some(off) = off(t) {
+                // A step of the knob is a twelfth and a half of an octave.
+                let k = &mut self.song.head.patches[t].knobs[knob::LEVEL];
+                let by = (off - mean) * 100;
+                *k = (*k as i32 - (by + by.signum() * 1024) / 2048).clamp(30, 100) as u8;
+            }
+        }
+        e.forget_loud();
+        self.say = "Balanced. Comma puts it back.".into();
+        self.commit(None);
+        e.sync(&self.song);
     }
 
     /// See how far it is. `late` samples are still waiting to be heard.
@@ -319,6 +386,7 @@ impl Studio {
             self.struck = None;
         }
         self.ticks = self.ticks.wrapping_add(1);
+        self.squeeze = self.look.squeeze.max(self.squeeze.saturating_sub(3));
         for (m, now) in self.meters.iter_mut().zip(self.look.levels) {
             *m = now.max(m.saturating_sub(8));
         }
@@ -525,6 +593,10 @@ impl Studio {
             return Action::Stay;
         }
         match key {
+            Key::F(_) if self.page == Page::Check => {
+                self.end_check();
+                self.page = Page::Mixer;
+            }
             Key::F(1) => self.page = Page::Beat,
             Key::F(2) => self.page = Page::Sound,
             Key::F(3) if self.page == Page::Song => {
@@ -537,16 +609,28 @@ impl Studio {
             Key::F(3) => self.page = Page::Song,
             Key::F(4) if self.page == Page::Beat => return Action::Leave,
             Key::F(4) => self.page = Page::Beat,
+            Key::Enter | Key::Char(' ') if self.page == Page::Check => {
+                if self.checking {
+                    self.end_check();
+                } else {
+                    self.checking = true;
+                    self.orders.push(Order::Check(true));
+                }
+            }
+            _ if self.page == Page::Check => {}
             Key::Char(' ') => self.start_stop(),
             Key::Char('?') => (self.help_from, self.page) = (self.page, Page::Help),
-            Key::Char('9') => self.page = if self.page == Page::Mixer { Page::Beat } else { Page::Mixer },
+            Key::Char('9') => {
+                self.fader = self.track;
+                self.page = if self.page == Page::Mixer { Page::Beat } else { Page::Mixer };
+            }
             Key::Char('0') => self.page = if self.page == Page::Stage { Page::Beat } else { Page::Stage },
             Key::Char(c @ '1'..='8') => {
                 let t = c as usize - '1' as usize;
                 if self.page == Page::Stage {
                     self.mute(t);
                 }
-                self.track = t;
+                (self.track, self.fader) = (t, t);
                 self.top = false;
             }
             Key::Char('!') => self.mute(self.track),
@@ -564,7 +648,7 @@ impl Studio {
                 Page::Songs => self.songs_key(key),
                 Page::Mixer => self.mixer_key(key),
                 Page::Stage => self.stage_key(key),
-                Page::Help => {}
+                Page::Help | Page::Check => {}
             },
         }
         Action::Stay
@@ -584,7 +668,20 @@ impl Studio {
         self.look.playing = !self.look.playing;
     }
 
+    /// Out of 100. Kept by the desk, not in the song.
+    pub fn set_volume(&mut self, v: u8) {
+        self.volume = v.min(100);
+        self.orders.push(Order::Volume(self.volume));
+    }
+
+    pub fn end_check(&mut self) {
+        if core::mem::take(&mut self.checking) {
+            self.orders.push(Order::Check(false));
+        }
+    }
+
     pub fn mute(&mut self, track: usize) {
+        self.only = None;
         self.mutes ^= 1 << track;
         self.orders.push(Order::Mutes(self.mutes));
     }
@@ -786,20 +883,53 @@ impl Studio {
     }
 
     fn mixer_key(&mut self, key: Key) {
-        let by = match key {
-            Key::Left => return self.track = round(self.track, -1, TRACKS),
-            Key::Right => return self.track = round(self.track, 1, TRACKS),
-            Key::Enter => return self.mute(self.track),
-            Key::Up => (knob::LEVEL, 2),
-            Key::Down => (knob::LEVEL, -2),
+        let step = match key {
+            Key::Left | Key::Right => {
+                self.fader = round(self.fader, if key == Key::Left { -1 } else { 1 }, TRACKS + WHOLE.len());
+                self.track = self.fader.min(TRACKS - 1);
+                return;
+            }
+            Key::Char('b') => return self.orders.push(Order::Balance),
+            Key::Char('c') => {
+                self.orders.push(Order::Stop);
+                return self.page = Page::Check;
+            }
+            Key::Enter if self.fader < TRACKS => return self.mute(self.track),
+            Key::Char('v') if self.fader < TRACKS => return self.only_this(),
+            Key::Up => 2,
+            Key::Down => -2,
             _ => match Self::less_more(key) {
-                Some((by, far)) => (knob::ECHO, by * if far { 20 } else { 5 }),
+                Some((by, far)) => by * if far { 20 } else { 5 },
                 None => return,
             },
         };
-        let k = &mut self.song.head.patches[self.track].knobs[by.0];
-        *k = turned(*k, by.1, 0, 100);
-        self.commit(Some((100 + by.0 as u8 + 2, self.track as u8, 0)));
+        let level = matches!(key, Key::Up | Key::Down);
+        let h = &mut self.song.head;
+        let k = match self.fader.checked_sub(TRACKS) {
+            None => &mut h.patches[self.track].knobs[if level { knob::LEVEL } else { knob::ECHO }],
+            Some(0) => &mut h.push,
+            Some(1) => &mut h.low,
+            Some(2) => &mut h.high,
+            Some(_) => &mut self.volume,
+        };
+        *k = turned(*k, step, 0, 100);
+        if self.fader == TRACKS + 3 {
+            return self.orders.push(Order::Volume(self.volume));
+        }
+        self.commit(Some((120 + level as u8, self.fader as u8, 0)));
+    }
+
+    /// Silence everybody else, or let them back in.
+    fn only_this(&mut self) {
+        let t = self.track as u8;
+        match self.only {
+            Some((now, before)) if now == t => (self.mutes, self.only) = (before, None),
+            other => {
+                let before = other.map_or(self.mutes, |o| o.1);
+                (self.mutes, self.only) = (!(1 << t), Some((t, before)));
+            }
+        }
+        self.orders.push(Order::Mutes(self.mutes));
     }
 
     fn song_key(&mut self, key: Key) {

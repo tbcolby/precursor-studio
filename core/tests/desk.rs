@@ -175,7 +175,7 @@ fn random_keys() {
             assert!(Song::from_bytes(v).is_ok(), "{k}");
         }
     }
-    assert_eq!(seen.len(), 7, "{seen:?}");
+    assert_eq!(seen.len(), 8, "{seen:?}");
 }
 
 /// Back through everything, then forward through everything.
@@ -303,7 +303,7 @@ fn a_failed_save_loses_nothing() {
 fn old_and_damaged_songs() {
     let good = SONGS[3].song().to_bytes();
     let mut newer = good.clone();
-    newer[4] = 2;
+    newer[4] += 1;
     let shelf = Drawer::default();
     let bad: Vec<Vec<u8>> = vec![vec![], b"STUD".to_vec(), good[..200].to_vec(), newer, vec![0xff; 5000]];
     for (i, b) in bad.iter().enumerate() {
@@ -524,4 +524,126 @@ fn it_is_small_and_quick() {
         }
         println!("{:?} playing: {} boxes and {} dots a tick, at most {most} boxes", b.desk.studio.page, boxes / 200, dots / 200);
     }
+}
+
+/// Writes a save for this version, to be kept: `SAVE=0.N.0 cargo test --test desk write_a_save -- --ignored`.
+#[test]
+#[ignore]
+fn write_a_save() {
+    let name = std::env::var("SAVE").expect("SAVE=0.N.0");
+    let shelf = Drawer::default();
+    let mut b = Bench::new(&shelf);
+    // A given song, a new step, a held knob, a changed sound, a new row.
+    b.keys("2>>\n>>>>\n5v>>^^^v\x02>>>>__\x03___\nn");
+    b.wait(80);
+    for (k, v) in shelf.files.borrow().iter() {
+        std::fs::write(format!("tests/saves/{name}.{k}"), v).unwrap();
+    }
+}
+
+/// One real save of every version there was. They all open, with what was in them.
+#[test]
+fn old_saves_open() {
+    let mut versions = 0;
+    for f in std::fs::read_dir("tests/saves").unwrap() {
+        let path = f.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let Some(version) = name.strip_suffix(".song.00") else { continue };
+        versions += 1;
+        let shelf = Drawer::default();
+        shelf.files.borrow_mut().insert("song.00".into(), std::fs::read(&path).unwrap());
+        shelf.files.borrow_mut().insert("open".into(), b"song.00".to_vec());
+        let b = Bench::new(&shelf);
+        let (s, given) = (&b.desk.studio, SONGS[0].song());
+        assert_eq!((s.home, s.song.head.name.as_str()), (Home::Own, "My night bus"), "{version}: {}", s.say);
+        assert_ne!(s.song, given);
+        // Everything but the few things that were changed is as it was given.
+        assert_eq!(s.song.head.patches[7], given.head.patches[7], "{version}");
+        assert_eq!((s.song.head.push, s.song.head.low, s.song.head.high), (50, 50, 50), "{version}");
+        assert_eq!(s.song.patterns[3], given.patterns[3], "{version}");
+        assert_eq!(Song::from_bytes(&s.song.to_bytes()).unwrap(), s.song);
+    }
+    assert!(versions >= 1);
+}
+
+/// Levels that somebody spoilt come out right again, and one key undoes it.
+#[test]
+fn balance_listens() {
+    for (n, song) in SONGS.iter().enumerate() {
+        let mut b = Bench::new(&Drawer::default());
+        b.desk.studio.page = Page::Songs;
+        b.desk.studio.pick = n;
+        b.keys("\n9b");
+        assert!(b.desk.studio.say.starts_with("Play a few"), "{}", b.desk.studio.say);
+        // Kick far down, lead far up.
+        b.keys("1______________6^^^^^^^^");
+        let spoilt = b.desk.studio.song.clone();
+        let was: Vec<i32> = SONGS[n].song().head.patches.iter().map(|p| p.knobs[knob::LEVEL] as i32).collect();
+        b.keys("\x03 ");
+        b.wait(16 * 40);
+        b.keys("9b");
+        assert!(b.desk.studio.say.starts_with("Balanced"), "{}: {}", song.name, b.desk.studio.say);
+        let now: Vec<i32> = b.desk.studio.song.head.patches.iter().map(|p| p.knobs[knob::LEVEL] as i32).collect();
+        println!("{:14} {was:?} -> {now:?}", song.name);
+        assert!(now[0] > spoilt.head.patches[0].knobs[knob::LEVEL] as i32 + 10, "{}", song.name);
+        assert!(now[5] < spoilt.head.patches[5].knobs[knob::LEVEL] as i32, "{}", song.name);
+        // Once more, and hardly anything moves.
+        b.wait(16 * 40);
+        b.keys("b");
+        let then: Vec<i32> = b.desk.studio.song.head.patches.iter().map(|p| p.knobs[knob::LEVEL] as i32).collect();
+        assert!(now.iter().zip(&then).all(|(a, b)| (a - b).abs() <= 8), "{}: {now:?} {then:?}", song.name);
+        b.keys(",,");
+        assert_eq!(b.desk.studio.song, spoilt);
+    }
+}
+
+#[test]
+fn only_this_one() {
+    let mut b = Bench::new(&Drawer::default());
+    b.keys("92\n5v");
+    assert_eq!(b.engine.mutes, !(1 << 4));
+    b.keys(">v");
+    assert_eq!(b.engine.mutes, !(1 << 5));
+    b.keys("v");
+    assert_eq!(b.engine.mutes, 1 << 1, "the snare was silent before");
+}
+
+/// The volume belongs to the device, not to the song.
+#[test]
+fn volume_is_kept() {
+    let shelf = Drawer::default();
+    let mut b = Bench::new(&shelf);
+    b.keys("9<__________");
+    b.wait(80);
+    let v = b.desk.studio.volume;
+    assert!(v < 90 && shelf.songs() == 0);
+    assert_eq!(Bench::new(&shelf).desk.studio.volume, v);
+    b.keys("NNNNNNNNNN ");
+    let mut out = [1; 8000];
+    b.engine.render(&mut out);
+    assert_eq!((b.desk.studio.volume, out[4000..].iter().all(|x| *x == 0)), (0, true));
+}
+
+/// The sound check plays its own thing and leaves the song alone.
+#[test]
+fn sound_check() {
+    let mut b = Bench::new(&Drawer::default());
+    let song = b.desk.studio.song.clone();
+    b.keys("5!9c\n");
+    let mut out = vec![0; 16000];
+    b.engine.render(&mut out);
+    assert!(b.engine.playing() && out.iter().any(|x| x.abs() > 3000));
+    b.keys("nm\x08,");
+    b.keys("\x04");
+    assert!(!b.engine.playing() && b.desk.studio.page == Page::Mixer);
+    assert_eq!((b.desk.studio.song.clone(), b.engine.mutes), (song, 1 << 4));
+    let mut a = Bench::new(&Drawer::default());
+    a.keys("5!");
+    a.keys(" ");
+    b.keys(" ");
+    let (mut x, mut y) = (vec![0; 8000], vec![0; 8000]);
+    a.engine.render(&mut x);
+    b.engine.render(&mut y);
+    // After the last of the check has faded.
+    assert_eq!(x[4000..], y[4000..]);
 }

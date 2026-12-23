@@ -27,8 +27,10 @@ pub struct Look {
     pub part: u8,
     pub row: u8,
     pub time: u8,
-    /// How loud each track is, 0..=255.
+    /// How loud each track is, 0..=255: [`METER`] to the octave, so 6 dB.
     pub levels: [u8; TRACKS],
+    /// How far the limiter turns the mix down, the same way.
+    pub squeeze: u8,
     /// Goes up by one each time a track starts a note.
     pub hits: [u8; TRACKS],
 }
@@ -100,6 +102,21 @@ pub struct Engine {
     master: Filter,
     swept: i32,
     dc: (i32, i32),
+    // The tone of the whole, and the limiter, which works two milliseconds behind
+    // so that it sees what comes.
+    low: i32,
+    high: i32,
+    ahead: [i32; BLOCK],
+    /// How much the block in `ahead` may be turned up, and how much it is now. Of 32768.
+    room: i32,
+    gain: i32,
+    held_back: i32,
+    /// Set by whoever listens. Not part of the song.
+    volume: i32,
+    // How loud each track has been, for the meters and for [`Engine::balance`].
+    peak: [i32; TRACKS],
+    power: [u64; TRACKS],
+    counted: [u32; TRACKS],
     /// The last sample, and what is left of a sound that was cut off.
     last: i32,
     tail: i32,
@@ -149,6 +166,16 @@ impl Engine {
             master: Filter::default(),
             swept: 0,
             dc: (0, 0),
+            low: 0,
+            high: 0,
+            ahead: [0; BLOCK],
+            room: ONE,
+            gain: ONE,
+            held_back: ONE,
+            volume: ONE,
+            peak: [0; TRACKS],
+            power: [0; TRACKS],
+            counted: [0; TRACKS],
             last: 0,
             tail: 0,
             ready: [0; BLOCK],
@@ -178,6 +205,7 @@ impl Engine {
         (self.step, self.until, self.time, self.next) = (0, 0, 0, None);
         self.tricks = [false; 3];
         self.skip = None;
+        (self.low, self.high, self.ahead, self.room, self.gain) = (0, 0, [0; BLOCK], ONE, ONE);
         // What sounded until now fades from where it was.
         self.tail = if self.quiet() { 0 } else { self.last };
         self.given = BLOCK;
@@ -232,6 +260,20 @@ impl Engine {
     }
 
     pub fn tricks(&self) -> [bool; 3] { self.tricks }
+
+    /// 0 is silent, 100 as loud as it goes.
+    pub fn set_volume(&mut self, knob: u8) { self.volume = loudness(knob) >> 1; }
+
+    /// How loud each track was while it sounded, since it was last forgotten:
+    /// 256 to the octave. None if there was less than half a second of it.
+    pub fn loud_was(&self) -> [Option<i32>; TRACKS] {
+        core::array::from_fn(|t| {
+            let n = self.counted[t];
+            (n > 250).then(|| log2(isqrt(self.power[t] / n as u64) as u32))
+        })
+    }
+
+    pub fn forget_loud(&mut self) { (self.power, self.counted) = ([0; TRACKS], [0; TRACKS]); }
 
     /// Below 0 the mix gets duller, above it thinner. -100..=100.
     pub fn sweep(&mut self, to: i32) { self.sweep = to.clamp(-100, 100); }
@@ -429,6 +471,18 @@ impl Engine {
                 continue;
             }
             any = true;
+            // Loud is how far it swings and, twice as much, how fast: ears are
+            // better at high notes. A few samples of the block are enough.
+            let (mut swing, mut speed) = (0, 0);
+            for pair in buf.chunks_exact(4) {
+                swing |= pair[0].abs();
+                speed += (pair[1] - pair[0]).abs() + pair[0].abs() / 2;
+            }
+            self.peak[t] = self.peak[t].max(swing);
+            if swing > 200 {
+                self.power[t] += ((speed >> 2) as u64).pow(2);
+                self.counted[t] += 1;
+            }
             let k = if throw && t >= DRUMS { 80 } else { v.echo(patch) as i32 };
             let share = k * k * 3; // of 32768
             let to = if t < DRUMS { &mut mix } else { &mut under };
@@ -469,10 +523,16 @@ impl Engine {
         let sweeping = target != 0 || self.swept != 0;
         let wet = (target - self.swept).clamp(-ONE / 16, ONE / 16);
         let f = Bend::new(cutoff(if self.sweep > 0 { (self.sweep * 7 / 10) as u8 } else { (100 + self.sweep * 3 / 4) as u8 }), 35);
-        let mut loudest = 0;
+        // 9 dB up or down at the ends, 12 for the push.
+        let h = &self.song.head;
+        let turn = |k: u8, far: i32| exp2((k as i32 - 50) * far) >> 1;
+        let (low, high) = (turn(h.low, 1966) - ONE, turn(h.high, 1966) - ONE);
+        let push = (turn(h.push, 2621) * 13) >> 6; // of 8192
+        let mut now = [0; BLOCK];
+        let mut most = 1;
         for i in 0..BLOCK {
             self.ducked += by;
-            let mut x = part(mix[i] + part(under[i], self.ducked), 26_000);
+            let mut x = mix[i] + part(under[i], self.ducked);
             if sweeping {
                 let (low, _, high) = self.master.run(x, &f);
                 let y = if self.sweep > 0 { high } else { low };
@@ -481,14 +541,32 @@ impl Engine {
             // Nothing below 20 Hz: it is only heat in the speaker.
             self.dc.1 += (x << 8) - self.dc.0 - (self.dc.1 >> 6);
             self.dc.0 = x << 8;
-            let y = limit((self.dc.1 >> 8) + self.tail);
-            self.tail -= self.tail / 32 + self.tail.signum();
-            loudest |= y.unsigned_abs();
-            self.ready[i] = y as i16;
-            self.scope[(self.clock as usize + i) % 256] = (y >> 8) as i8;
+            x = self.dc.1 >> 8;
+            if low != 0 || high != 0 {
+                self.low += ((x << 8) - self.low) >> 3;
+                self.high += ((x << 8) - self.high) >> 1;
+                x += part(self.low >> 8, low) + part(x - (self.high >> 8), high);
+            }
+            now[i] = ((x as i64 * push as i64) >> 13) as i32;
+            most = most.max(now[i].abs());
         }
+        // The limiter only ever turns the whole down, in a straight line across a
+        // block, and early enough. Then it lets go slowly. Nothing is bent.
+        let room = if most > EDGE { ((EDGE as i64 * ONE as i64) / most as i64) as i32 } else { ONE };
+        let gain = (self.gain + ((ONE - self.gain) >> 7) + 1).min(self.room).min(room);
+        let mut loudest = 0;
+        for i in 0..BLOCK {
+            let g = self.gain + (gain - self.gain) * (i as i32 + 1) / BLOCK as i32;
+            let y = part(self.ahead[i], g).clamp(-EDGE, EDGE);
+            self.scope[(self.clock as usize + i) % 256] = (y >> 8) as i8;
+            loudest |= y.unsigned_abs();
+            self.ready[i] = (part(y, self.volume) + self.tail).clamp(-32000, 32000) as i16;
+            self.tail -= self.tail / 32 + self.tail.signum();
+        }
+        (self.gain, self.room, self.ahead) = (gain, room, now);
+        self.held_back = self.held_back.min(gain);
         self.swept += wet;
-        self.quiet = if any || loudest > 8 { 0 } else { self.quiet.saturating_add(1) };
+        self.quiet = if any || loudest > 8 || most > 8 { 0 } else { self.quiet.saturating_add(1) };
 
         if self.playing {
             self.until -= BY;
@@ -511,7 +589,8 @@ impl Engine {
             part,
             row: self.row,
             time: self.time,
-            levels: core::array::from_fn(|t| self.voices[t].level()),
+            levels: core::array::from_fn(|t| meter(core::mem::take(&mut self.peak[t]))),
+            squeeze: meter(ONE) - meter(core::mem::replace(&mut self.held_back, ONE)),
             hits: self.hits,
         };
     }
@@ -521,31 +600,11 @@ impl Engine {
 #[inline(always)]
 fn part(a: i32, b: i32) -> i32 { ((a as i64 * b as i64) >> 15) as i32 }
 
-/// Straight up to three quarters, then rounder and rounder: never beyond 32000.
-fn limit(x: i32) -> i32 {
-    const KNEE: i32 = 24000;
-    const ROOM: i32 = 8000;
-    let a = x.abs();
-    if a <= KNEE {
-        return x;
-    }
-    let over = (a - KNEE).min(1 << 17);
-    let y = KNEE + ROOM * over / (over + ROOM);
-    if x < 0 { -y } else { y }
-}
+/// The limiter lets nothing past this.
+const EDGE: i32 = 31000;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Steps of a meter for each doubling.
+pub const METER: i32 = 32;
 
-    #[test]
-    fn the_limit_is_smooth_and_holds() {
-        let mut last = limit(-400_000);
-        for x in -400_000..400_000 {
-            let y = limit(x);
-            assert!((0..=1).contains(&(y - last)), "{x}");
-            assert!(y.abs() < 32000);
-            last = y;
-        }
-    }
-}
+/// A loudness as ears take it: 65536 is 255, and 48 dB below that is 0.
+pub fn meter(x: i32) -> u8 { ((log2(x.max(1) as u32) - 8 * 256) * METER / 256).clamp(0, 255) as u8 }

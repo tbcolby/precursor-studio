@@ -194,6 +194,11 @@ pub struct Head {
     pub echo: u8,
     /// How much of the echo comes back.
     pub again: u8,
+    /// The whole mix: how hard it is pushed into the limiter, and its low and
+    /// high ends. 50 leaves it as it is.
+    pub push: u8,
+    pub low: u8,
+    pub high: u8,
     pub patches: [Patch; TRACKS],
     pub rows: [Row; ROWS],
     pub row_count: u8,
@@ -306,12 +311,42 @@ impl Song {
                 duck: 30,
                 echo: 2,
                 again: 40,
+                push: 50,
+                low: 50,
+                high: 50,
                 patches: crate::kit::START,
                 rows,
                 row_count: 1,
             },
             patterns: alloc::vec![Pattern::EMPTY; PATTERNS],
         }
+    }
+
+    /// For the sound check: low, middle and high tones, then everything at once.
+    pub fn check() -> Self {
+        let mut s = Song::blank("Sound check");
+        s.head.tempo = 100;
+        s.head.push = 50;
+        s.head.rows[0] = Row::new(0);
+        s.head.rows[1] = Row { times: 4, ..Row::new(1) };
+        s.head.row_count = 2;
+        let tone = |note| Step { note, loud: 90, long: 7, ..Step::EMPTY };
+        let mut plain = crate::kit::START[5];
+        plain.knobs = [0, 0, 0, 0, 100, 0, 50, 0, 10, 60, 100, 20, 50, 0, 0, 84];
+        s.head.patches[5] = plain;
+        for (i, note) in [45, 57, 69, 93].into_iter().enumerate() {
+            s.patterns[0].tracks[5][i * 4] = tone(note);
+        }
+        let busy = [58, 60, 60, 60, 60, 60, 70, 50, 0, 70, 60, 60, 60, 60, 60, 70];
+        for t in 0..TRACKS {
+            if t != 5 {
+                s.head.patches[t] = Patch::new(Machine::Wave, busy);
+            }
+            for i in (t % 4..STEPS).step_by(4) {
+                s.patterns[1].tracks[t][i] = Step { note: [45, 52, 57, 60, 33, 72, 64, 57][t], loud: 60, long: 8, ..Step::EMPTY };
+            }
+        }
+        s
     }
 
     /// Copy without asking for memory.
@@ -333,8 +368,9 @@ pub fn pitch(note: u8) -> i32 { note as i32 * SEMITONE }
 
 // ---- Written down ----
 
-/// Starts every saved song; the last byte is the version.
-const MARK: [u8; 5] = *b"STUD\x01";
+/// Starts every saved song; the last byte is the version. 1 had no `push`,
+/// `low` and `high`.
+const MARK: [u8; 5] = *b"STUD\x02";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -391,6 +427,7 @@ impl Song {
                 }
             }
         }
+        out.extend([h.push, h.low, h.high]);
         let s = sum(&out);
         out.extend(s.to_le_bytes());
         out
@@ -462,6 +499,12 @@ impl Song {
                     }
                     line[(first & 15) as usize] = s;
                 }
+            }
+        }
+        if bytes[4] >= 2 {
+            let h = &mut song.head;
+            for k in [&mut h.push, &mut h.low, &mut h.high] {
+                *k = r.byte(0, 100)?;
             }
         }
         if r.0.is_empty() { Ok(song) } else { Err(Trouble::Damaged) }

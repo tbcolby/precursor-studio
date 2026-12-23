@@ -123,7 +123,7 @@ fn songs_are_songs() {
         let peak = x.iter().map(|v| v.unsigned_abs()).max().unwrap();
         let rms = (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
         let hot = x.iter().filter(|v| v.unsigned_abs() > 24000).count() as f64 / x.len() as f64;
-        println!("{:14} {:3} s  peak {peak}  loudness {:.1} dB  rounded off {:.3}%", score.name, song.seconds(), 20.0 * (rms / 32768.0).log10(), hot * 100.0);
+        println!("{:14} {:3} s  peak {peak}  loudness {:.1} dB  held back near the top {:.3}%", score.name, song.seconds(), 20.0 * (rms / 32768.0).log10(), hot * 100.0);
         assert!((-24.0..-12.0).contains(&(20.0 * (rms / 32768.0).log10())), "{}", score.name);
         assert!(hot < 0.01, "{}: {hot}", score.name);
         // Saved and read back it is the same song.
@@ -188,4 +188,99 @@ fn long_notes_fit_the_chord() {
     }
     bad.dedup();
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The limiter turns down, it never bends: pushed hard, every sample is the soft
+/// one times a gain, and that gain moves in small steps only.
+#[test]
+fn the_limiter_only_turns_down() {
+    for score in &SONGS {
+        let mut soft = score.song();
+        soft.head.push = 10;
+        let mut hard = score.song();
+        hard.head.push = 90;
+        let (a, b) = (render(&soft, From::Row(0), 20.0), render(&hard, From::Row(0), 20.0));
+        // Far apart in the tail of the noise the ratio means nothing: only loud samples count.
+        let times = 2f64.powf(80.0 * 2621.0 / 65536.0);
+        let (mut last, mut worst, mut least) = (None::<(usize, f64)>, 0f64, 1f64);
+        for (i, (x, y)) in a.iter().zip(&b).enumerate().filter(|(_, (x, _))| x.unsigned_abs() > 1200) {
+            let g = *y as f64 / (*x as f64 * times);
+            assert!(g > 0.0 && g < 1.01, "{} at {i}: {g}", score.name);
+            if let Some((j, h)) = last {
+                worst = worst.max((g - h).abs() / (i - j) as f64);
+            }
+            least = least.min(g);
+            last = Some((i, g));
+        }
+        let peak = b.iter().map(|v| v.unsigned_abs()).max().unwrap();
+        println!("{:14} turned down to {least:.2}, {:.2}% a sample, peak {peak}", score.name, worst * 100.0);
+        assert!(least < 0.6, "{} never needed it", score.name);
+        assert!(worst <= 1.0 / 16.0 && peak <= 31001, "{}: {worst} {peak}", score.name);
+    }
+}
+
+/// The three dials of the whole mix do what they say, and nothing at 50.
+#[test]
+fn low_and_high() {
+    // How much of the power is below 200 Hz and above 2 kHz, roughly: one-pole filters.
+    let split = |x: &[i16]| {
+        let (mut low, mut high, mut a, mut b) = (0f64, 0f64, 0f64, 0f64);
+        for v in x {
+            let v = *v as f64;
+            a += (v - a) * 0.15;
+            b += (v - b) * 0.8;
+            low += a * a;
+            high += (v - b).powi(2);
+        }
+        (10.0 * low.log10(), 10.0 * high.log10())
+    };
+    let mut song = SONGS[4].song();
+    song.head.push = 20;
+    let flat = split(&render(&song, From::Row(0), 10.0));
+    song.head.low = 100;
+    let low = split(&render(&song, From::Row(0), 10.0));
+    song.head.low = 50;
+    song.head.high = 100;
+    let high = split(&render(&song, From::Row(0), 10.0));
+    song.head.high = 0;
+    let dull = split(&render(&song, From::Row(0), 10.0));
+    println!("{flat:?} {low:?} {high:?} {dull:?}");
+    assert!(low.0 - flat.0 > 5.0 && (low.1 - flat.1).abs() < 2.0);
+    assert!(high.1 - flat.1 > 5.0 && (high.0 - flat.0).abs() < 2.0);
+    assert!(flat.1 - dull.1 > 3.0);
+}
+
+/// A tone pushed far into the limiter stays what it was: no new overtones.
+#[test]
+fn a_pushed_tone_stays_clean() {
+    // Percent of a tone that isn't its first partial, and how loud it is.
+    let bent = |push: u8, note: u8| {
+        let mut song = Song::check();
+        song.head.push = push;
+        song.head.patches[5].knobs[knob::LEVEL] = 100;
+        song.patterns[0].tracks[5] = [Step::EMPTY; STEPS];
+        song.patterns[0].tracks[5][0] = Step { note, loud: 100, long: 16, ..Step::EMPTY };
+        let x = render(&song, From::Pattern(0), 1.5);
+        let f = 440.0 * 2f64.powf((note as f64 - 69.0) / 12.0) / 8000.0 * std::f64::consts::TAU;
+        let (mut all, mut rest) = (0.0, 0.0);
+        for part in x[4000..12000].chunks(1000) {
+            let at = |i: usize| (part[i] as f64, (f * i as f64).sin_cos());
+            let (mut a, mut b, mut c, mut p, mut q) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for (v, (s, k)) in (0..1000).map(at) {
+                (a, b, c, p, q) = (a + s * s, b + k * k, c + s * k, p + v * s, q + v * k);
+            }
+            let d = a * b - c * c;
+            let (u, w) = ((p * b - q * c) / d, (q * a - p * c) / d);
+            for (v, (s, k)) in (0..1000).map(at) {
+                all += v * v;
+                rest += (v - u * s - w * k).powi(2);
+            }
+        }
+        ((rest / all).sqrt() * 100.0, (all / 8000.0).sqrt())
+    };
+    for note in [33, 45, 57, 69] {
+        let (soft, hard) = (bent(10, note), bent(100, note));
+        println!("note {note}: {:.2}% overtones at loudness {:.0}, {:.2}% at {:.0}", soft.0, soft.1, hard.0, hard.1);
+        assert!(hard.1 > 15000.0 && hard.0 < soft.0 + 0.5);
+    }
 }

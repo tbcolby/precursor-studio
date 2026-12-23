@@ -57,6 +57,13 @@ pub fn step_of(pitch: i32) -> u32 {
     ((base + ((base * up) >> 32)) >> (9 - note / 12)) as u32
 }
 
+/// How often `x` can be halved, times 256. Within a twelfth of an octave.
+pub fn log2(x: u32) -> i32 {
+    let n = x.max(1).ilog2();
+    let part = if n >= 8 { x >> (n - 8) } else { x.max(1) << (8 - n) } as i32 - 256;
+    n as i32 * 256 + part
+}
+
 /// How loud a knob at 0..=100 is, times 65536. Off at 0, then 48 dB of range.
 pub fn loudness(knob: u8) -> i32 {
     if knob == 0 { 0 } else { exp2(-(100 - knob.min(100) as i32) * 5243) }

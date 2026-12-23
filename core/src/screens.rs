@@ -5,6 +5,7 @@
 use alloc::format;
 use alloc::string::{String, ToString};
 
+use crate::engine::METER;
 use crate::math::{sin30, SHAPES};
 use crate::picture::{area, Area, Face, Ink, Picture};
 use crate::song::*;
@@ -31,6 +32,7 @@ pub fn draw(s: &Studio, p: &mut Picture) {
         Page::Songs => songs(s, p),
         Page::Mixer => mixer(s, p),
         Page::Stage => stage(s, p),
+        Page::Check => check(s, p),
         Page::Help => return help(p),
     }
     header(s, p);
@@ -74,7 +76,7 @@ fn header(s: &Studio, p: &mut Picture) {
     };
     put(Bold, if s.playing() { "▶" } else { "■" });
     put(Small, &format!("{} bpm", h.tempo));
-    if s.playing() && s.look.song {
+    if s.playing() && s.look.song && !s.checking {
         put(Small, &format!("row {} of {}", s.look.row + 1, h.row_count));
     }
     if s.silent {
@@ -122,7 +124,9 @@ fn footer(s: &Studio, p: &mut Picture) {
         Page::Song if s.setting.is_some() => "n m: less, more   ←→↑↓ move",
         Page::Song => "n m: change   Enter: add a row   Backspace: remove",
         Page::Songs => "Enter: open   Backspace: delete your own",
-        Page::Mixer => "↑↓ level   n m: echo   Enter: silent or not",
+        Page::Mixer if s.fader >= TRACKS => "↑↓ turn   b: balance   c: sound check",
+        Page::Mixer => "↑↓ level   n m: echo   v: only this   b: balance",
+        Page::Check => "Any F key: back to the mixer",
         _ => "1-8: silence one   ↑↓ sweep   Enter: sweep off",
     };
     p.text(10, y - 15, Small, Dark, hint);
@@ -614,10 +618,13 @@ fn songs(s: &Studio, p: &mut Picture) {
 
 fn mixer(s: &Studio, p: &mut Picture) {
     let h = p.size().1;
-    let (top, bottom) = (HEAD + 40, h - FOOT - 88);
+    // The tracks, and below them the whole mix.
+    let whole = h - FOOT - 116;
+    let (top, bottom) = (HEAD + 40, whole - 74);
+    let long = bottom - top;
     for t in 0..TRACKS {
         let x = 8 + t as i32 * 40;
-        let on = t == s.track;
+        let on = t == s.fader;
         let muted = s.mutes >> t & 1 == 1;
         let k = &s.song.head.patches[t].knobs;
         if on {
@@ -627,7 +634,6 @@ fn mixer(s: &Studio, p: &mut Picture) {
         p.middle(x + 19, HEAD + 12, Bold, ink, &(t + 1).to_string());
         p.middle(x + 19, HEAD + 23, Small, ink, TRACK_NAMES[t]);
         // The level, and beside it what is heard.
-        let long = bottom - top;
         let y = bottom - long * k[knob::LEVEL] as i32 / 100;
         p.fill(area(x + 12, top, 2, long), Dark);
         for i in 0..=10 {
@@ -635,8 +641,7 @@ fn mixer(s: &Studio, p: &mut Picture) {
         }
         p.pill(area(x + 4, y - 6, 18, 13), Dark);
         p.fill(area(x + 7, y, 12, 1), Light);
-        let heard = if muted { 0 } else { s.meters[t] as i32 };
-        let lit = heard * 16 / 256;
+        let lit = if muted { 0 } else { s.meters[t] as i32 * 16 / 256 };
         for i in 0..16 {
             let a = area(x + 28, bottom - (i + 1) * long / 16 + 2, 4, long / 16 - 3);
             if i < lit { p.fill(a, Dark) } else { p.fill(area(a.x0, a.y1 - 1, 4, 1), Dark) }
@@ -648,6 +653,76 @@ fn mixer(s: &Studio, p: &mut Picture) {
             p.fill(area(x + 2, bottom + 47, 34, 12), Flip);
         }
     }
+    p.text(8, whole, Bold, Dark, "The whole mix");
+    p.fill(area(92, whole + 4, 236, 1), Dark);
+    let head = &s.song.head;
+    for (i, (name, v)) in WHOLE.into_iter().zip([head.push, head.low, head.high, s.volume]).enumerate() {
+        let x = 8 + i as i32 * 60;
+        if s.fader == TRACKS + i {
+            p.pill(area(x, whole + 12, 56, 74), Dark);
+        }
+        let ink = if s.fader == TRACKS + i { Light } else { Dark };
+        p.middle(x + 28, whole + 18, Small, ink, name);
+        dial(p, x + 28, whole + 48, 17, v, ink);
+        // Around the middle where the middle is "as it is".
+        let value = if i < 3 && v != 50 { format!("{:+}", v as i32 - 50) } else if i < 3 { "0".into() } else { v.to_string() };
+        p.middle(x + 28, whole + 73, Small, ink, &value);
+    }
+    // How far the limiter holds it down: 1 dB a light.
+    p.text(252, whole + 18, Small, Dark, "Held back");
+    let db = s.squeeze as i32 * 6 / METER;
+    for i in 0..10 {
+        let a = area(252 + i * 8, whole + 34, 5, 22);
+        p.frame(a, 1, if i < db { Dark } else { Mist });
+        if i < db {
+            p.fill(a, Dark);
+        }
+    }
+    p.text(252, whole + 73, Small, Dark, &if db == 0 { "nothing".to_string() } else { format!("{db} dB") });
+}
+
+// ---- The sound check ----
+
+fn check(s: &Studio, p: &mut Picture) {
+    let w = p.size().0;
+    p.text(14, HEAD + 14, Big, Dark, "Sound check");
+    p.text(14, HEAD + 44, Small, Dark, "Four tones, low to high, then everything at once.");
+    p.text(14, HEAD + 58, Small, Dark, "It should sound clean, with no clicks.");
+    let a = area(14, HEAD + 78, w - 28, 28);
+    p.pill(a, Dark);
+    p.middle(w / 2, a.y0 + 10, Bold, Light, if s.checking { "■  Enter: stop" } else { "▶  Enter: play" });
+    let mut y = a.y1 + 22;
+    let Some(r) = s.report.filter(|r| r.blocks > 0) else {
+        p.text(14, y, Small, Dark, if s.silent { "There is no loudspeaker here." } else { "Nothing has been played yet." });
+        return;
+    };
+    // The blocks that wait, and the low water mark.
+    p.text(14, y, Bold, Dark, "Ready to be heard");
+    p.right(w - 14, y, Small, Dark, &format!("{} ms", r.ready as u32 * 32));
+    for i in 0..10u8 {
+        let a = area(14 + i as i32 * 31, y + 18, 28, 26);
+        p.frame(a, 1, if i < r.wanted { Dark } else { Mist });
+        if i < r.ready {
+            p.fill(a.inside(3), if i < r.lowest { Dark } else { Grey });
+        }
+    }
+    y += 54;
+    p.text(14, y, Small, Dark, "Black: never ran out. Grey: was needed.");
+    y += 30;
+    let good = r.gaps == 0 && r.lowest > 0;
+    for (what, value) in [
+        ("Times it ran out", r.gaps.to_string()),
+        ("Fewest blocks ready", r.lowest.to_string()),
+        ("Work, of the time there is", format!("{}%", r.busy())),
+        ("Samples a second", r.rate().map_or("measuring".into(), |n| n.to_string())),
+        ("Played", time_text(r.blocks * 32 / 1000)),
+    ] {
+        p.text(14, y, Small, Dark, what);
+        p.right(w - 14, y, Bold, Dark, &value);
+        p.fill(area(14, y + 14, w - 28, 1), Mist);
+        y += 22;
+    }
+    p.text(14, y + 10, Bold, Dark, if good { "All is well." } else { "It ran short, and keeps more ready now." });
 }
 
 // ---- Stage ----
@@ -828,7 +903,7 @@ fn help(p: &mut Picture) {
     p.fill(area(0, 0, w, HEAD), Dark);
     p.text(10, 10, Bold, Light, "All keys");
     p.right(w - 10, 10, Small, Light, "Any key: back");
-    let lines: [(&str, &str); 24] = [
+    let lines: [(&str, &str); 25] = [
         ("space", "Play and stop"),
         ("a to l", "Play notes, low row"),
         ("q to p", "Play notes, high row. Drums: loud"),
@@ -848,7 +923,8 @@ fn help(p: &mut Picture) {
         ("", "Sound"),
         ("←→ ↑↓", "Choose a knob, turn it"),
         ("n m", "Turn it by one"),
-        ("Enter", "One row of knobs down"),
+        ("", "Mixer"),
+        ("b v c", "Balance, only this, sound check"),
         ("", "Stage"),
         ("b n m", "Drums out, stutter, into the echo"),
         ("↑↓", "Sweep the whole mix"),
@@ -863,7 +939,7 @@ fn help(p: &mut Picture) {
         } else {
             p.text(14, y, Bold, Dark, key);
             p.text(84, y, Small, Dark, what);
-            y += 19;
+            y += 18;
         }
     }
 }

@@ -22,6 +22,8 @@ const PAUSE: u32 = 32;
 const LONG_PAUSE: u32 = 960;
 /// Remembers which song was open.
 const OPEN: &str = "open";
+/// One byte, 0 to 100.
+const VOLUME: &str = "volume";
 
 /// It couldn't be done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,11 +49,17 @@ pub struct Desk<S: Shelf> {
     idle: u32,
     /// After a failure, wait this long before trying again.
     again: u32,
+    /// The volume as it is stored.
+    volume: u8,
 }
 
 impl<S: Shelf> Desk<S> {
     pub fn new(shelf: S) -> Self {
-        let mut d = Desk { studio: Studio::new(), shelf, keys: Vec::new(), open: None, idle: PAUSE, again: 0 };
+        let mut d = Desk { studio: Studio::new(), shelf, keys: Vec::new(), open: None, idle: PAUSE, again: 0, volume: 0 };
+        if let Ok(Some([v])) = d.shelf.read(VOLUME).as_ref().map(|b| b.as_deref()) {
+            d.studio.set_volume(*v);
+        }
+        d.volume = d.studio.volume;
         d.list();
         // Carry on where it was left.
         if let Ok(Some(b)) = d.shelf.read(OPEN) {
@@ -187,6 +195,11 @@ impl<S: Shelf> Desk<S> {
     /// Write the song down if it changed. False if that failed; the changes stay
     /// open then, and it says so.
     pub fn save(&mut self) -> bool {
+        if self.volume != self.studio.volume {
+            // Not worth a word if it fails.
+            self.volume = self.studio.volume;
+            self.shelf.write(VOLUME, &[self.volume]).ok();
+        }
         if !self.studio.changed() {
             return true;
         }
@@ -242,7 +255,7 @@ impl<S: Shelf> Desk<S> {
     /// the engine while the memory is slow. True if there is something new to show.
     pub fn save_if_due(&mut self) -> bool {
         let long = if self.studio.sounding { LONG_PAUSE } else { PAUSE };
-        if self.studio.changed() && self.idle >= long && self.again == 0 {
+        if self.unsaved() && self.idle >= long && self.again == 0 {
             self.save();
             return true;
         }
@@ -250,5 +263,7 @@ impl<S: Shelf> Desk<S> {
     }
 
     /// Whether ticks are needed: something sounds or moves, or waits to be saved.
-    pub fn busy(&self) -> bool { self.studio.sounding || self.studio.struck.is_some() || self.studio.changed() }
+    pub fn busy(&self) -> bool { self.studio.sounding || self.studio.struck.is_some() || self.unsaved() }
+
+    fn unsaved(&self) -> bool { self.studio.changed() || self.volume != self.studio.volume }
 }

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use num_traits::ToPrimitive;
 use studio_core::engine::Engine;
+use studio_core::feed::{Feed, Report};
 use xous::Message;
 
 #[derive(num_derive::FromPrimitive, num_derive::ToPrimitive)]
@@ -26,17 +27,23 @@ pub struct Player {
     fed: Arc<AtomicU32>,
     /// Samples worked out but not heard yet.
     late: Arc<AtomicUsize>,
+    /// How the codec is kept fed. Nobody uses it where there is none.
+    feed: Arc<Mutex<Feed>>,
     /// There is no loudspeaker to feed.
     silent: Arc<AtomicBool>,
 }
 
 impl Player {
     pub fn new(engine: Engine) -> Self {
-        Self { engine: Arc::new(Mutex::new(engine)), fed: Arc::default(), late: Arc::default(), silent: Arc::default() }
+        Self { engine: Arc::new(Mutex::new(engine)), fed: Arc::default(), late: Arc::default(), feed: Arc::default(), silent: Arc::default() }
     }
 
     /// The engine is only numbers: it is fine even if somebody panicked holding it.
     pub fn engine(&self) -> MutexGuard<'_, Engine> { self.engine.lock().unwrap_or_else(|e| e.into_inner()) }
+
+    pub fn feed(&self) -> MutexGuard<'_, Feed> { self.feed.lock().unwrap_or_else(|e| e.into_inner()) }
+
+    pub fn report(&self) -> Report { self.feed().report() }
 
     pub fn render(&self, out: &mut [i16]) {
         self.engine().render(out);
