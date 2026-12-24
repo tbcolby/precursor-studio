@@ -8,7 +8,7 @@ use crate::math::*;
 use crate::show::{Act, Moment, Move, Show, MOVES, TRICKS};
 use crate::song::*;
 use crate::space::{Reel, Room};
-use crate::tape::{self, Take};
+use crate::tape::{self, Ear, Take};
 use crate::voice::*;
 use alloc::sync::Arc;
 
@@ -143,6 +143,8 @@ pub struct Engine {
     counted: [u32; TRACKS],
     /// The recording being made.
     pub take: Option<Take>,
+    /// The tuner listens.
+    pub ear: Option<alloc::boxed::Box<Ear>>,
     /// The last sample, and what is left of a sound that was cut off.
     last: i32,
     tail: i32,
@@ -213,6 +215,7 @@ impl Engine {
             power: [0; TRACKS],
             counted: [0; TRACKS],
             take: None,
+            ear: None,
             last: 0,
             tail: 0,
             ready: [0; BLOCK],
@@ -389,6 +392,9 @@ impl Engine {
 
     pub fn playing(&self) -> bool { self.playing }
 
+    /// What plays at this very moment. [`Self::look`] can be a few steps of the screen behind.
+    pub fn pattern(&self) -> u8 { self.pattern }
+
     /// While a pattern goes round: change to this one at the end.
     pub fn queue(&mut self, pattern: u8) { self.next = Some(pattern % PATTERNS as u8); }
 
@@ -431,16 +437,15 @@ impl Engine {
     pub fn sweeping(&self) -> i32 { self.sweep }
 
     /// Nothing to hear for about two seconds, and nothing to come.
-    pub fn quiet(&self) -> bool { !self.playing && self.take.is_none() && self.quiet > 1000 }
+    pub fn quiet(&self) -> bool { !self.playing && self.take.is_none() && self.ear.is_none() && self.quiet > 1000 }
 
     /// Somebody waits for the microphone.
-    pub fn listening(&self) -> bool { self.take.as_ref().is_some_and(|t| t.from == tape::From::Microphone) }
+    pub fn listening(&self) -> bool { self.ear.is_some() || self.take.as_ref().is_some_and(|t| t.from == tape::From::Microphone) }
 
     /// What the microphone hears, 8000 samples a second.
     pub fn hear(&mut self, samples: &[i16]) {
-        if self.listening() {
-            self.take.iter_mut().for_each(|t| t.hear(samples));
-        }
+        self.take.iter_mut().filter(|t| t.from == tape::From::Microphone).for_each(|t| t.hear(samples));
+        self.ear.iter_mut().for_each(|e| e.hear(samples));
     }
 
     /// Samples given out so far.

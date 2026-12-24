@@ -178,7 +178,7 @@ fn random_keys() {
             assert!(Song::from_bytes(v).is_ok(), "{k}");
         }
     }
-    assert_eq!(seen.len(), 11, "{seen:?}");
+    assert_eq!(seen.len(), 13, "{seen:?}");
 }
 
 /// Back through everything, then forward through everything.
@@ -426,15 +426,22 @@ fn nothing_flashes() {
     let mut worst = (0, String::new());
     let mut pages = BTreeMap::new();
     for (n, song) in SONGS.iter().enumerate() {
-        for page in ["", "0", "9", "\x03", "\x02", "\x01", "8\x01", "\x03c"] {
+        for page in ["", "0", "9", "\x03", "\x02", "\x01", "8\x01", "\x03c", "metronome", "lesson"] {
             let mut b = Bench::new(&Drawer::default());
             b.desk.studio.page = Page::Songs;
             b.desk.studio.pick = n;
             b.keys("\n");
-            b.keys(page);
+            if page.len() < 3 {
+                b.keys(page);
+            }
             b.keys("\x03 ");
             b.desk.studio.page = Page::Beat;
-            b.keys(page);
+            match page {
+                // As fast as it goes, one beat to a bar.
+                "metronome" => b.keys(["\x03\x03nMMMMMMMMMMMMMMMMMMMM_NNN ", "\x03\x03nMMMMMMMMMMMMMMMMMMMM_<<___> "][n % 2]),
+                "lesson" => b.keys("\x03\x03b \x01b\x01"),
+                _ => b.keys(page),
+            }
             // Tile by tile: how dark, over 25 seconds.
             let mut dark = vec![vec![]; 8 * 12 + 1];
             for i in 0..400 {
@@ -611,7 +618,7 @@ fn old_saves_open() {
         assert_eq!(s.song.patterns[3], given.patterns[3], "{version}");
         assert_eq!(Song::from_bytes(&s.song.to_bytes()).unwrap().head, s.song.head);
     }
-    assert!(versions >= 8);
+    assert!(versions >= 9);
 }
 
 /// Levels that somebody spoilt come out right again, and one key undoes it.

@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use crate::engine::METER;
 use crate::ideas::*;
-use crate::math::{sin30, SHAPES};
+use crate::math::{sin30, step_of, SEMITONE, SHAPES};
 use crate::picture::{area, Area, Face, Ink, Picture};
 use crate::song::*;
 use crate::songs::SONGS;
@@ -39,10 +39,15 @@ pub fn draw(s: &Studio, p: &mut Picture) {
         Page::Stage => stage(s, p),
         Page::Check => check(s, p),
         Page::Away => away(s, p),
+        Page::Metronome => metronome(s, p),
+        Page::Tuner => tuner(s, p),
         Page::Help => return help(s, p),
     }
     header(s, p);
     footer(s, p);
+    if let Some(at) = s.lesson.filter(|_| s.naming.is_none() && !s.asking) {
+        lesson(s, p, at);
+    }
     if s.asking {
         let own = s.shelf.get(s.pick.wrapping_sub(SONGS.len() + 1)).map_or("this song", |n| n.as_str());
         question(p, &format!("Delete {own}?"), "A comma brings it back, if it comes next.", "Enter: delete   Any other key: keep it");
@@ -82,7 +87,7 @@ fn header(s: &Studio, p: &mut Picture) {
     };
     put(Bold, if s.playing() { "▶" } else { "■" });
     put(Small, &format!("{} bpm", h.tempo));
-    if s.playing() && s.look.song && !s.checking {
+    if s.playing() && s.look.song && !s.checking && s.other.is_none() {
         let name = h.section_name(s.look.row as usize);
         put(Small, &if name.is_empty() { format!("part {} of {}", s.look.row + 1, h.row_count) } else { name });
     } else if s.page == Page::Song {
@@ -100,11 +105,11 @@ fn footer(s: &Studio, p: &mut Picture) {
     let (w, h) = p.size();
     let y = h - FOOT;
     p.fill(area(0, y, w, 1), Dark);
-    let back = if s.page == Page::Beat { "Leave" } else { "Back" };
+    let back = if s.lesson.is_some() { "End" } else if s.page == Page::Beat { "Leave" } else { "Back" };
     let mut before = false;
     let second = if matches!(s.page, Page::Sound | Page::Tapes) { "Tapes" } else { "Sound" };
     let first = if matches!(s.page, Page::Beat | Page::Ideas) { "Ideas" } else { "Beat" };
-    let third = if matches!(s.page, Page::Song | Page::Songs) { "Songs" } else { "Song" };
+    let third = if matches!(s.page, Page::Song | Page::Songs | Page::Metronome | Page::Tuner) { "Songs" } else { "Song" };
     for (i, (name, on)) in
         [(first, matches!(s.page, Page::Beat | Page::Ideas)), (second, matches!(s.page, Page::Sound | Page::Tapes)), (third, matches!(s.page, Page::Song | Page::Songs)), (back, false)]
             .into_iter()
@@ -126,6 +131,7 @@ fn footer(s: &Studio, p: &mut Picture) {
     }
     let hint = match s.page {
         _ if !s.say.is_empty() => s.say.as_str(),
+        _ if s.lesson.is_some() => "F4: end the lesson   ?: all keys",
         Page::Beat if s.block().is_some() => "C: copy   n m: change   Backspace: empty   B: let go",
         Page::Beat if s.top => "Enter: into the pattern   C: copy   V: paste",
         Page::Beat if s.playing() => "Space: stop   Enter: step on or off   ?: all keys",
@@ -145,6 +151,8 @@ fn footer(s: &Studio, p: &mut Picture) {
         Page::Songs => "Enter: open   c: take away   Backspace: delete your own",
         Page::Mixer if s.fader >= TRACKS => "↑↓ turn   b: balance   c: sound check",
         Page::Mixer => "↑↓ level   n m: echo   v: only this   b: balance",
+        Page::Metronome => "↑↓ choose   ←→ change   Enter: tap the tempo",
+        Page::Tuner => "←→ ↑↓ another note   1-6: guitar strings",
         Page::Away if s.door_wanted() => "Enter: shut the door",
         Page::Away => "←→ squares   Enter: open the door   F3: back",
         Page::Check => "Any F key: back to the mixer",
@@ -928,7 +936,16 @@ fn songs(s: &Studio, p: &mut Picture) {
     let (w, h) = p.size();
     let top = HEAD + 10;
     let tall = 33;
-    let fit = ((h - FOOT - 22 - top) / tall).max(1) as usize;
+    // What else there is to do here, below the list.
+    let tools = h - FOOT - 50;
+    for (i, (key, name)) in [("b", "Lesson"), ("n", "Metronome"), ("m", "Tuner")].into_iter().enumerate() {
+        let a = area(8 + i as i32 * 108, tools, 104, 25);
+        p.pill(a, Dark);
+        p.pill(a.inside(1), Light);
+        key_cap(p, a.x0 + 8, a.y0 + 5, key);
+        p.text(a.x0 + 28, a.y0 + 8, Bold, Dark, name);
+    }
+    let fit = ((tools - 4 - top) / tall).max(1) as usize;
     let n = s.picks();
     let first = s.pick.saturating_sub(fit / 2).min(n.saturating_sub(fit));
     for i in first..n.min(first + fit) {
@@ -1061,6 +1078,145 @@ fn check(s: &Studio, p: &mut Picture) {
         y += 22;
     }
     p.text(14, y + 10, Bold, Dark, if good { "All is well." } else { "It ran short, and keeps more ready now." });
+}
+
+// ---- Metronome and tuner ----
+
+/// What Space does, large.
+fn space_key(p: &mut Picture, y: i32, text: &str) {
+    let w = p.size().0;
+    let a = area(14, y, w - 28, 28);
+    p.pill(a, Dark);
+    p.middle(w / 2, a.y0 + 10, Bold, Light, text);
+}
+
+fn metronome(s: &Studio, p: &mut Picture) {
+    let w = p.size().0;
+    let m = &s.tools.metro;
+    let on = s.other.is_some();
+    p.text(14, HEAD + 14, Big, Dark, "Metronome");
+    p.right(w - 14, HEAD + 12, Huge, Dark, &m.tempo.to_string());
+    // The beats. In a silent bar nobody helps: the lights are out as well.
+    let n = m.beats as i32;
+    let gap = ((w - 40) / n).min(72);
+    let at = s.tools.at.filter(|_| on);
+    for i in 0..n {
+        let (x, y) = (w / 2 - (n - 1) * gap / 2 + i * gap, HEAD + 96);
+        let r = if i == 0 { 19 } else { 14 };
+        p.ring(x, y, r, 2, Dark);
+        if at.is_some_and(|(bar, beat)| beat == i as usize && !m.is_silent(bar)) {
+            p.disc(x, y, r - 4, Dark);
+        }
+    }
+    // Four bars, and which of them are silent.
+    for bar in 0..4 {
+        let a = area(w / 2 - 110 + bar as i32 * 56, HEAD + 132, 52, 16);
+        let (silent, now) = (m.is_silent(bar), at.is_some_and(|a| a.0 == bar));
+        p.frame(a, 1, if silent { Mist } else { Dark });
+        if now {
+            p.fill(a.inside(3), Dark);
+        }
+        p.middle(a.x0 + 26, a.y0 + 4, Small, if now { Light } else { Dark }, if silent { "you" } else { "click" });
+    }
+    let mut y = HEAD + 170;
+    let values = [format!("{} a minute", m.tempo), m.beats.to_string(), BETWEEN[m.between as usize].into(), SILENT[m.silent as usize].into()];
+    for (i, (name, value)) in PACES.iter().zip(&values).enumerate() {
+        let a = area(8, y, w - 16, 24);
+        let ink = if i == s.tools.line { Light } else { Dark };
+        if i == s.tools.line {
+            p.pill(a, Dark);
+        }
+        p.text(18, y + 8, Small, ink, name);
+        p.right(w - 18, y + 8, Bold, ink, value);
+        y += 26;
+    }
+    space_key(p, y + 14, if on { "■  Space: stop" } else { "▶  Space: start" });
+    p.text(14, y + 56, Small, Dark, "Silent bars show whether you keep time by yourself.");
+    p.text(14, y + 70, Small, Dark, &format!("c gives this tempo to {}.", s.song.head.name.as_str()));
+}
+
+/// "440.0 Hz".
+fn hertz(pitch: i32) -> String {
+    let tenths = (step_of(pitch) as u64 * 80_000 + (1 << 31)) >> 32;
+    format!("{}.{} Hz", tenths / 10, tenths % 10)
+}
+
+fn tuner(s: &Studio, p: &mut Picture) {
+    let w = p.size().0;
+    let t = &s.tools;
+    p.text(14, HEAD + 14, Big, Dark, "Tuner");
+    let listening = s.other == Some(Other::Listen);
+    let heard = t.heard.filter(|_| listening).map(|h| (h, nearest(h)));
+    let shown = heard.map_or(t.note, |h| h.1 .0);
+    p.right(w - 14, HEAD + 17, Bold, Dark, &hertz(heard.map_or(t.note as i32 * SEMITONE, |h| h.0)));
+    p.middle(w / 2, HEAD + 48, Huge, Dark, &full_note(shown));
+    // A hundred steps from one half of a semitone to the other.
+    let y = HEAD + 112;
+    let x = |cents: i32| w / 2 + cents * 5 / 2;
+    for c in (-50..=50).step_by(5) {
+        let tall = if c == 0 { 26 } else if c % 25 == 0 { 16 } else { 8 };
+        p.fill(area(x(c), y + 26 - tall, 1 + (c == 0) as i32, tall), Dark);
+    }
+    p.text(x(-50) - 8, y + 44, Small, Dark, "too low");
+    p.right(x(50) + 8, y + 44, Small, Dark, "too high");
+    match heard {
+        Some((_, (_, off))) => {
+            for i in 0..12 {
+                p.fill(area(x(off) - i / 2, y + 30 + i, i / 2 * 2 + 1, 1), Dark);
+            }
+            let word = if off.abs() <= 3 { "In tune".into() } else { format!("{} cents {}", off.abs(), if off < 0 { "low" } else { "high" }) };
+            if off.abs() <= 3 {
+                p.pill(area(w / 2 - 42, y + 58, 84, 24), Dark);
+            }
+            p.middle(w / 2, y + 66, Bold, if off.abs() <= 3 { Light } else { Dark }, &word);
+        }
+        None if listening => p.middle(w / 2, y + 66, Bold, Dark, if t.level < 60 { "Listening" } else { "Not one clear note" }),
+        None => {}
+    }
+    // The strings of a guitar.
+    for (i, n) in STRINGS.into_iter().enumerate() {
+        let a = area(14 + i as i32 * 52, y + 98, 48, 34);
+        p.pill(a, Dark);
+        if n != shown {
+            p.pill(a.inside(1), Light);
+        }
+        let ink = if n == shown { Light } else { Dark };
+        p.middle(a.x0 + 24, a.y0 + 6, Bold, ink, &full_note(n));
+        p.middle(a.x0 + 24, a.y0 + 20, Small, ink, &(i + 1).to_string());
+    }
+    let y = y + 146;
+    space_key(p, y, &if s.other == Some(Other::Tone) { "■  Space: stop".into() } else { format!("▶  Space: give me {}", full_note(t.note)) });
+    let a = area(14, y + 36, w - 28, 28);
+    p.pill(a, Dark);
+    p.pill(a.inside(1), Light);
+    p.middle(w / 2, a.y0 + 10, Bold, Dark, if listening { "Enter: stop listening" } else { "Enter: listen to me" });
+    let about = if s.microphone { "Listens from C2 to B5, and keeps nothing of what it hears." } else { "No microphone here. It gives you the note instead." };
+    p.text(14, y + 76, Small, Dark, about);
+}
+
+// ---- The lesson ----
+
+fn lesson(s: &Studio, p: &mut Picture, at: usize) {
+    let (w, h) = p.size();
+    // Where nothing is that the step needs.
+    let y = match s.page {
+        Page::Beat => h - FOOT - 178,
+        Page::Stage => h - FOOT - 80,
+        Page::Help => return,
+        _ => h - FOOT - 80,
+    };
+    let a = area(4, y, w - 8, 60);
+    p.fill(area(0, a.y0 - 2, w, 64), Light);
+    p.pill(a, Dark);
+    let (title, lines) = LESSON[at];
+    p.text(a.x0 + 10, a.y0 + 8, Bold, Light, title);
+    for i in 0..LESSON.len() as i32 {
+        let dot = area(a.x1 - 10 - (LESSON.len() as i32 - i) * 7, a.y0 + 10, 4, 4);
+        if i as usize <= at { p.fill(dot, Light) } else { p.fill(area(dot.x0 + 1, dot.y0 + 1, 2, 2), Light) }
+    }
+    for (i, l) in lines.iter().enumerate() {
+        p.text(a.x0 + 10, a.y0 + 25 + i as i32 * 14, Small, Light, l);
+    }
 }
 
 // ---- Take away ----
@@ -1566,6 +1722,8 @@ fn help(s: &Studio, p: &mut Picture) {
         ("b", "Next thing about a part"),
         ("B C V", "Mark, copy, paste parts"),
         ("c", "Take away: squares, text, sound file"),
+        ("", "Songs: F3 on Song"),
+        ("b n m", "Lesson, metronome, tuner"),
         ("", "Sound"),
         ("←→ ↑↓", "Choose a knob, turn it"),
         ("n m", "Turn it by one"),

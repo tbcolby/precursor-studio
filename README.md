@@ -1,6 +1,6 @@
 # Studio
 
-A music studio for [Precursor](https://precursor.dev) on the Xous OS: eight tracks, a grid you change while it plays, nine ways to make a sound and a sampler, and seven songs to take apart. Every sound is worked out as it is needed, from whole numbers, or recorded by you.
+A music studio for [Precursor](https://precursor.dev) on the Xous OS: eight tracks, a grid you change while it plays, nine ways to make a sound and a sampler, and ten songs to take apart. Every sound is worked out as it is needed, from whole numbers, or recorded by you.
 
 Status: builds against xous-core without warnings, clippy-clean, host tests pass (`cd core && cargo test`). It has run on the real Xous, with its real audio server, in an emulator of the whole device. That emulator has a model of the audio chip, made for this, that writes down every sample the loudspeaker would get. **It has never been heard on a real device.** What changed when: [CHANGELOG.md](CHANGELOG.md).
 
@@ -19,7 +19,9 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 - **Take it away** (`c` on Song): the song as one or two square codes that any phone reads as text, and that any Studio turns back into the song. Or open a door: a web page for others on your network, with the song and the take as sound files, and a box to send a song in.
 - **Mark, copy, paste** (`B`, `C`, `V`): steps in a pattern, or parts and whole sections of a song.
 - **Undo** (`,`) and again (`.`) for every change to the open song, about 200 back, for silenced tracks, and back to the song that was open before. A deleted song comes back too, as long as you stay on the list.
-- **Seven songs**, written for this app: Night bus, Glass stairs, Tin robots, Low tide, Market day, Last train, Paper boats.
+- **A lesson** (`b` on the list of songs): nine steps on the real pages, while it plays. It only watches, so there is no wrong key. At the end you have a song.
+- **Ten songs**, written for this app: Night bus, Glass stairs, Tin robots, Low tide, Market day, Last train, Paper boats, Corner shop, Kite weather, Second helping.
+- **A metronome** (`n` there) with bars that stay silent, to find out whether you keep time, and Enter to tap a tempo. **A tuner** (`m` there) that listens, or gives you the note.
 
 ## Keys
 
@@ -62,6 +64,11 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 | | `C` `V` | Copy and step behind it, paste before this part |
 | | `c` | Take the song away. There: ← → squares, Enter opens the door and shuts it |
 | Songs | Enter, Backspace | Open, delete one of your own (it asks). `,` brings it back |
+| | `b` `n` `m` | Lesson, metronome, tuner |
+| Metronome | ↑ ↓, ← →, Space | Choose a line, change it, start and stop |
+| | Enter, `c` | Tap the tempo, give it to the open song |
+| Tuner | ← → ↑ ↓, `1` to `6` | Another note, a guitar string |
+| | Space, Enter | Give me the note, listen to me |
 | Mixer | ← →, ↑ ↓, `n` `m`, Enter | Track or dial, level, echo, silent or not |
 | | `b` `v` `c` | Balance the tracks, only this one, sound check |
 | Stage | ↑ ↓, Enter | Sweep the mix, sweep off |
@@ -78,13 +85,15 @@ On a computer, by the tests and by `tools/cycles`:
 - **Vowels** have their two lowest humps where tables of measured voices have them.
 - **The room** dies away evenly, over 0.6 seconds at 20 and 2.7 at 100.
 - **No clicks**: starting, starting again and stopping never jump by more than the notes themselves do plus a thirtieth of full loudness.
-- **Always the same**: a song gives the same samples however many are asked for at once. Checksums of all seven are in `core/tests/checksums.txt`.
+- **Always the same**: a song gives the same samples however many are asked for at once. Checksums of all ten are in `core/tests/checksums.txt`.
 - **A take is the same again**: 60 songs played live with 40 random moves each, saved, opened and played again: 4.1 million samples, none different.
-- **Processor**: 1,540 to 2,010 cycles a sample on average for the first six songs, 3,370 for Paper boats. Every sound at its most expensive, eight at once, with room and tape: 5,600 for organs, the worst. The device has 12,500. This is a RISC-V program run in a counting simulator with guessed costs for memory and multiplication; cache misses are not counted, so the real number will be higher. Starting takes about 0.3 seconds by the same count.
+- **Processor**: 1,540 to 2,420 cycles a sample on average for nine of the songs, 3,370 for Paper boats. Every sound at its most expensive, eight at once, with room and tape: 5,600 for organs, the worst. The device has 12,500. This is a RISC-V program run in a counting simulator with guessed costs for memory and multiplication; cache misses are not counted, so the real number will be higher. Starting takes about 0.3 seconds by the same count.
 - **Memory**: at most 280 KB, after 3,000 random keys and with the recordings full and the longest take there is.
 - **Recordings**: the pitch is found within 1 cent for steady tones from 75 to 820 Hz, and any recording plays any note within 1 cent.
 - **The sound file is the song**: the same samples as from the loudspeaker at full volume, once through and to the end, for every song and for a take.
 - **Square codes** are dot for dot those of another program, in all 21 sizes, and the Mac's own reader reads them off pictures of the screen. 3,000 damaged texts: every one refused, or not really damaged.
+- **The metronome** has as many beats in a minute as it says, each within a hundredth of a second of where it belongs.
+- **The tuner** is within 1 cent from C2 to B5, for made-up tones with a little noise, soft and loud.
 - **In key**: 600 surprises for every track, in every key and scale, had no note outside it. Every note of a tune that falls on a half bar belongs to the chord.
 - **Nothing flashes**: every page of every song played for 25 seconds, and no piece of the screen 42 dots wide turned dark and light more than three times in a second.
 
@@ -111,7 +120,7 @@ On a computer, by the tests and by `tools/cycles`:
 - 8,000 samples a second, one channel. Nothing above 4 kHz can be heard: hats and cymbals are darker than you may be used to.
 - On the device a key should be heard about 0.13 seconds later: three blocks of sound wait their turn, more if something holds it up.
 - Recordings are kept in eight bits and at 8,000 samples a second: about like a telephone. More than an octave above where they were made they get rough.
-- The microphone has only been tried in the emulator, with a sound file in its place.
+- The microphone has only been tried in the emulator, with a sound file in its place. That goes for the tuner as well: it has never heard a string.
 - One note at a time on each track, except the last, which plays chords of up to four.
 - The door has been tried with real connections on a computer, not on the device's own wireless network: the emulator has none.
 - The page behind the door isn't encrypted. Recordings don't come along in a song's text.
@@ -138,7 +147,7 @@ core/src/tape.rs      recordings: pitch, hits, starting and stopping by itself
 core/src/tapes.rs     the six that come with it
 core/src/feed.rs      how much sound to keep ready
 core/src/song.rs      what a song is, and how it is written down
-core/src/songs.rs     the seven songs
+core/src/songs.rs     the ten songs
 core/src/kit.rs       ready-made sounds
 core/src/studio.rs    what the keys do, undo
 core/src/studio/arrange.rs  marking, copying, pasting, the song page
@@ -150,6 +159,8 @@ core/src/away.rs      songs as text, the sound file, the page behind the door
 core/src/pack.rs      making a song small, and writing it in letters
 core/src/qr.rs        square codes
 core/src/studio/away.rs  the page for them
+core/src/studio/tools.rs  metronome and tuner
+core/src/studio/lesson.rs  the first beat
 core/src/desk.rs      opening and saving songs
 core/src/screens.rs   every screen
 core/src/picture.rs   drawing, and what changed since the last picture

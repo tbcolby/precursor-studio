@@ -1,5 +1,13 @@
 # Changes
 
+## 0.9.0: Ten songs, and a lesson
+
+- **A lesson that teaches by playing.** `b` on the list of songs. Nine short steps on the real pages, with the real keys, while it plays: a kick, a snare, hats, a bass, chords, a tune, and then the stage. At the end there is a song, and you made it. F4 ends it at any time.
+- **Three new songs, ten in all**: Corner shop (slow bass, late chords, long echoes), Kite weather (a harp, a guitar and somebody singing) and Second helping (a band in a small kitchen). The seven others play exactly as before.
+- **A metronome** (`n` on the list): 30 to 240 beats a minute, one to seven beats in a bar, clicks between them. Tap Enter and it finds your tempo. With silent bars you find out whether you keep time by yourself. `c` gives the tempo to the open song.
+- **A tuner** (`m` on the list): it listens and shows the note and how far off you are, from C2 to B5, or gives you the note to tune by. The strings of a guitar are on 1 to 6. It listens only when you ask, and keeps nothing.
+- Put right: on Ideas, one of the four bars was sometimes played twice, because Studio looked a moment too early which one was playing.
+
 ## 0.8.0: Take it away
 
 - **A song as square codes.** `c` on the Song page. Most songs fit into one or two. Point a phone's camera at them: it reads a text that you can send to anybody, and any Studio makes the same song of it again.

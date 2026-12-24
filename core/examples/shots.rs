@@ -37,6 +37,20 @@ fn main() {
         ("idea_chord", "\x03\x03_______\n\x018afg ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"),
         ("idea_band", "\x03\x03_______\n\x018b ~~~~~~~~~~~~~~~~~~"),
         ("idea_arp", "\x03\x03_______\n\x01b7_____>>>> ~~~~~~~~~~~~~~~~~~"),
+        ("metro1", "\x03\x03n____>>"),
+        ("metro2", "\x03\x03n_<__>>_^^^ ~~~~~~~~~~"),
+        ("metro3", "\x03\x03n_>__> ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"),
+        ("tuner1", "\x03\x03m5"),
+        ("tuner2", "\x03\x03m\n~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"),
+        ("lesson0", "\x03\x03b"),
+        ("lesson1", "\x03\x03b ~~~~"),
+        ("lesson3", "\x03\x03b ~~~~\n>>>>\n>>>>\n>>>>\n_\n<<<<<<<<\n~~"),
+        ("lesson4", "\x03\x03b ~~~~\n>>>>\n>>>>\n>>>>\n_\n<<<<<<<<\n~~3\x01>>>>"),
+        ("lesson5", "\x03\x03b ~~~~\n>>>>\n>>>>\n>>>>\n_\n<<<<<<<<\n~~3\x01>>>>>>>>~~\x015c~~a~~~~"),
+        ("lesson6", "\x03\x03b ~~~~\n>>>>\n>>>>\n>>>>\n_\n<<<<<<<<\n~~3\x01>>>>>>>>~~\x015c~~a~~~~d~~~~f~~~8\x01"),
+        ("lesson7", "\x03\x03b ~~~~\n>>>>\n>>>>\n>>>>\n_\n<<<<<<<<\n~~3\x01>>>>>>>>~~\x015c~~a~~~~d~~~~f~~~8\x01\n~6"),
+        ("lesson8", "\x03\x03b ~~~~\n>>>>\n>>>>\n>>>>\n_\n<<<<<<<<\n~~3\x01>>>>>>>>~~\x015c~~a~~~~d~~~~f~~~8\x01\n~6\n~~0~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"),
+        ("lesson9", "\x03\x03b ~~~~\n>>>>\n>>>>\n>>>>\n_\n<<<<<<<<\n~~3\x01>>>>>>>>~~\x015c~~a~~~~d~~~~f~~~8\x01\n~6\n~~0~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~z~~"),
         ("away1", "\x03c>"),
         ("away2", "\x03\x03___\n\x03c"),
         ("door1", "\x03c\n"),
@@ -92,6 +106,9 @@ fn main() {
             let key = match c {
                 '~' => {
                     e.render(&mut [0; 500]);
+                    // Somebody plucks the A string, a little low.
+                    let from = e.clock() as f64;
+                    e.hear(&std::array::from_fn::<i16, 500, _>(|i| ((from + i as f64) * 109.3 * std::f64::consts::TAU / 8000.0).sin().mul_add(6000.0, 0.0) as i16));
                     s.conduct(&mut e);
                     s.watch(&mut e, 0);
                     s.develop();
@@ -109,6 +126,10 @@ fn main() {
             // What the desk would do, without a shelf.
             match s.take_wish() {
                 Some(Wish::Given(i)) => s.open(SONGS[i].song(), Home::Given(i as u8)),
+                Some(Wish::Lesson) => {
+                    s.open(Studio::first_song(), Home::New);
+                    s.start_lesson();
+                }
                 Some(Wish::New) => s.open(Song::blank("New song"), Home::New),
                 _ => {}
             }

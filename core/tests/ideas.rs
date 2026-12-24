@@ -295,3 +295,29 @@ fn a_band_can_be_heard() {
         assert!((1500.0..9000.0).contains(&rms), "seed {seed}: {rms}");
     }
 }
+
+/// Each bar once, whenever the screen happens to look. It looked at a wrong
+/// moment once, and a bar came twice.
+#[test]
+fn no_bar_comes_twice() {
+    for size in [16, 48, 256, 496, 512, 1000] {
+        let mut b = Bench::new();
+        b.keys("\x018ahdj ");
+        // 120 beats a minute: a bar is 16,000 samples.
+        let bar = 128_000 * 15 / b.s.song.head.tempo as usize;
+        let mut heard = vec![b.e.pattern()];
+        for _ in 0..bar * 8 / size {
+            b.e.render(&mut vec![0; size]);
+            b.look();
+            // Twice in a row looks the same from outside: count by the bar.
+            heard.push(b.e.pattern());
+        }
+        for (i, p) in heard.iter().enumerate() {
+            let at = i * size;
+            // Not at the seams, where a block belongs to both.
+            if at % bar > 64 && at % bar < bar - 64 {
+                assert_eq!(*p as usize, at / bar % 4, "looking every {size} samples, at {at}");
+            }
+        }
+    }
+}

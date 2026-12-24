@@ -111,7 +111,7 @@ fn time_is_kept() {
     }
 }
 
-/// Six finished songs: right strings, sensible length, loud enough, never flat out.
+/// Finished songs: right strings, sensible length, loud enough, never flat out.
 #[test]
 fn songs_are_songs() {
     for score in &SONGS {

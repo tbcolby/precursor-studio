@@ -1,6 +1,6 @@
 [package]
 name = "studio"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 description = "A music studio for Precursor: eight tracks, nine ways to make a sound, your own recordings, and songs to take apart"
 license = "Apache-2.0"

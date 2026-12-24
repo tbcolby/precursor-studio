@@ -270,6 +270,11 @@ impl<S: Shelf> Desk<S> {
                 self.studio.say = "Empty, with eight sounds. Enter puts one on a step.".into();
                 self.open = None;
             }
+            Wish::Lesson => {
+                self.studio.open(Studio::first_song(), Home::New);
+                self.studio.start_lesson();
+                self.open = None;
+            }
             Wish::Open(i) => {
                 let Some(key) = self.keys.get(i).cloned() else { return };
                 match self.open_own(&key) {

@@ -27,6 +27,10 @@ pub use arrange::{Block, ASKS};
 mod stage;
 mod ideas;
 pub use ideas::{Ask, Ideas};
+mod lesson;
+pub use lesson::LESSON;
+mod tools;
+pub use tools::{nearest, Metro, Other, Tools, BETWEEN, PACE, PACES, SILENT, STRINGS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -50,6 +54,8 @@ pub enum Page {
     Check,
     /// How a song gets out, and others in.
     Away,
+    Metronome,
+    Tuner,
     Help,
 }
 
@@ -77,6 +83,10 @@ enum Order {
     Balance,
     /// The sound check plays, or is over.
     Check(bool),
+    /// Something else borrows the engine, or gives it back.
+    Other(Option<Other>),
+    /// The metronome goes faster or slower, without missing a beat.
+    Pace,
     /// Record, this many samples at most.
     Record(tape::From, usize),
     /// The recording ends here, or was never wanted.
@@ -89,6 +99,8 @@ pub enum Wish {
     /// Open one of those that come with it.
     Given(usize),
     New,
+    /// An empty song, and the lesson about it.
+    Lesson,
     /// Open the person's own song, by its place on the shelf.
     Open(usize),
     Delete(usize),
@@ -268,6 +280,13 @@ pub struct Studio {
     pub ideas: Ideas,
     /// There while its page is open.
     pub away: Option<alloc::boxed::Box<Away>>,
+    pub tools: Tools,
+    /// What the engine plays instead of the song.
+    pub other: Option<Other>,
+    /// How far the lesson is.
+    pub lesson: Option<usize>,
+    /// Milliseconds, from whoever has a clock. Only the differences matter.
+    pub now: u32,
     /// Said once, until the next key.
     pub say: String,
     orders: Vec<Order>,
@@ -378,6 +397,10 @@ impl Studio {
             help_more: false,
             ideas: Ideas::new(),
             away: None,
+            tools: Tools::new(),
+            other: None,
+            lesson: None,
+            now: 0,
             say: String::new(),
             orders: alloc::vec![Order::Volume(90)],
             wish: None,
@@ -449,6 +472,7 @@ impl Studio {
     }
 
     fn show(&mut self, song: Song, home: Home) {
+        self.end_tools();
         self.song = song;
         self.before.copy_from(&self.song);
         self.home = home;
@@ -456,7 +480,7 @@ impl Studio {
         self.settle();
         self.orders.extend([Order::Hush, Order::Mutes(0), Order::Sync]);
         self.page = Page::Beat;
-        self.away = None;
+        (self.away, self.lesson) = (None, None);
     }
 
     pub fn take_wish(&mut self) -> Option<Wish> { self.wish.take() }
@@ -486,6 +510,8 @@ impl Studio {
     pub fn conduct(&mut self, e: &mut Engine) {
         for o in core::mem::take(&mut self.orders) {
             match o {
+                // The song waits while something else is played.
+                Order::Sync if self.other.is_some() => {}
                 Order::Sync => e.sync(&self.song),
                 Order::Play(from) => {
                     e.play(from);
@@ -508,6 +534,8 @@ impl Studio {
                     e.mutes = 0;
                     e.play(From::Row(0));
                 }
+                Order::Other(o) => self.conduct_other(e, o),
+                Order::Pace => e.sync(&self.tools.metro.song()),
                 Order::Record(from, most) => {
                     // The bar and its recording begin with the same sample.
                     e.take = None;
@@ -600,12 +628,14 @@ impl Studio {
             }
         }
         if e.playing() && !self.look.song && self.goes_round() && e.queued().is_none() {
-            let now = e.look(0).pattern;
+            let now = e.pattern();
             e.queue(crate::ideas::first_bar(now) as u8 + (now + 1) % crate::ideas::BARS as u8);
         }
         self.queued = e.queued();
         self.tricks = e.tricks();
         self.watch_stage(e);
+        self.watch_tools(e);
+        self.watch_lesson();
         self.sounding = !e.quiet();
         // Work out what the sound looks like, if it is on the screen and has changed.
         let now = (self.patch_here(), self.last[self.track].note);
@@ -891,11 +921,25 @@ impl Studio {
             }
             return Action::Stay;
         }
+        if self.lesson_key(key) {
+            return Action::Stay;
+        }
         if self.page == Page::Help {
             if key == Key::Char('?') && !self.help_more {
                 self.help_more = true;
             } else {
                 self.page = self.help_from;
+            }
+            return Action::Stay;
+        }
+        if matches!(self.page, Page::Metronome | Page::Tuner) {
+            match key {
+                Key::F(_) | Key::Backspace => {
+                    self.end_tools();
+                    self.page = Page::Songs;
+                }
+                _ if self.page == Page::Tuner => self.tuner_key(key),
+                _ => self.metronome_key(key),
             }
             return Action::Stay;
         }
@@ -979,7 +1023,7 @@ impl Studio {
                 Page::Mixer => self.mixer_key(key),
                 Page::Stage => self.stage_key(key),
                 Page::Away => self.away_key(key),
-                Page::Help | Page::Check => {}
+                Page::Help | Page::Check | Page::Metronome | Page::Tuner => {}
             },
         }
         Action::Stay
@@ -1565,6 +1609,9 @@ impl Studio {
             Key::Enter if self.pick < SONGS.len() => {
                 self.wish = Some(Wish::Given(self.pick));
             }
+            Key::Char('b') => self.wish = Some(Wish::Lesson),
+            Key::Char('n') => self.open_tools(Page::Metronome),
+            Key::Char('m') => self.open_tools(Page::Tuner),
             Key::Enter if self.pick == SONGS.len() => self.wish = Some(Wish::New),
             Key::Enter => self.wish = Some(Wish::Open(self.pick - SONGS.len() - 1)),
             Key::Backspace if self.pick > SONGS.len() => self.asking = true,

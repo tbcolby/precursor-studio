@@ -130,12 +130,13 @@ impl Tape {
 
 fn sum(bytes: &[u8]) -> u32 { bytes.iter().fold(0x811c_9dc5, |h, b| (h ^ *b as u32).wrapping_mul(0x0100_0193)) }
 
-/// The pitch, if most of it agrees on one: how far must it be moved to look the same?
+/// 8000 / 133 is 60 Hz, 8000 / 8 is 1000 Hz.
+const LAGS: core::ops::Range<usize> = 8..134;
+const WINDOW: usize = 400;
+const FAR: usize = 540;
+
+/// The pitch, if most of it agrees on one.
 fn pitch_of(data: &[u8]) -> Option<i32> {
-    /// 8000 / 133 is 60 Hz, 8000 / 8 is 1000 Hz.
-    const LAGS: core::ops::Range<usize> = 8..134;
-    const WINDOW: usize = 400;
-    const FAR: usize = 540;
     if data.len() < WINDOW + FAR {
         return None;
     }
@@ -154,48 +155,98 @@ fn pitch_of(data: &[u8]) -> Option<i32> {
             continue;
         }
         looked += 1;
-        let differ = |lag: usize| -> i64 { x[..WINDOW].iter().zip(&x[lag..]).map(|(a, b)| (a - b) as i64 * (a - b) as i64).sum() };
-        // Against the mean so far, so that no lag at all doesn't always win.
-        let mut before = 0i64;
-        let mut at = [0i64; LAGS.end + 1];
-        for (lag, at) in at.iter_mut().enumerate().skip(1) {
-            let d = differ(lag);
-            before += d;
-            *at = d * lag as i64 * 1000 / before.max(1);
-        }
-        // The first dip that is deep enough, down to its bottom.
-        let Some(mut lag) = LAGS.clone().find(|l| at[*l] < 200) else { continue };
-        while lag + 1 < LAGS.end && at[lag + 1] < at[lag] {
-            lag += 1;
-        }
-        // Several turns away the same dip tells the pitch several times as well.
-        // In 256ths of a sample, by the parabola through the bottom.
-        let bottom = |near: usize, around: usize| {
-            let l = (near.saturating_sub(around).max(2)..=near + around).min_by_key(|l| differ(*l)).unwrap_or(near);
-            let (a, b, c) = (differ(l - 1), differ(l), differ(l + 1));
-            let curve = a - 2 * b + c;
-            l as i64 * 256 + if curve > 0 { (a - c) * 128 / curve } else { 0 }
-        };
-        let mut period = bottom(lag, 1);
-        let mut turns = 1;
-        while turns * 2 * period < (FAR as i64 - 8) * 256 && turns < 16 {
-            turns *= 2;
-            let near = ((period * turns + 128) >> 8) as usize;
-            period = bottom(near, 1 + turns as usize / 8) / turns;
-        }
-        let step = ((1u64 << 40) / period.max(1) as u64) as u32;
-        // Where the scale has this step.
-        let (mut low, mut high) = (0, 128 * SEMITONE);
-        while high - low > 1 {
-            let mid = (low + high) / 2;
-            if step_of(mid) <= step { low = mid } else { high = mid }
-        }
-        found.push(low);
+        found.extend(pitch_here(&x));
     }
     found.sort_unstable();
     let middle = *found.get(found.len() / 2)?;
     let agree = found.iter().filter(|p| (**p - middle).abs() < SEMITONE).count();
     (agree * 2 > looked).then_some(middle)
+}
+
+/// How far must this be moved to look the same?
+fn pitch_here(x: &[i32; WINDOW + FAR]) -> Option<i32> {
+    let differ = |lag: usize| -> i64 { x[..WINDOW].iter().zip(&x[lag..]).map(|(a, b)| (a - b) as i64 * (a - b) as i64).sum() };
+    // Against the mean so far, so that no lag at all doesn't always win.
+    let mut before = 0i64;
+    let mut at = [0i64; LAGS.end + 1];
+    for (lag, at) in at.iter_mut().enumerate().skip(1) {
+        let d = differ(lag);
+        before += d;
+        *at = d * lag as i64 * 1000 / before.max(1);
+    }
+    // The first dip that is deep enough, down to its bottom.
+    let mut lag = LAGS.clone().find(|l| at[*l] < 200)?;
+    while lag + 1 < LAGS.end && at[lag + 1] < at[lag] {
+        lag += 1;
+    }
+    // Several turns away the same dip tells the pitch several times as well.
+    // In 256ths of a sample, by the parabola through the bottom.
+    let bottom = |near: usize, around: usize| {
+        let l = (near.saturating_sub(around).max(2)..=near + around).min_by_key(|l| differ(*l)).unwrap_or(near);
+        let (a, b, c) = (differ(l - 1), differ(l), differ(l + 1));
+        let curve = a - 2 * b + c;
+        l as i64 * 256 + if curve > 0 { (a - c) * 128 / curve } else { 0 }
+    };
+    let mut period = bottom(lag, 1);
+    let mut turns = 1;
+    while turns * 2 * period < (FAR as i64 - 8) * 256 && turns < 16 {
+        turns *= 2;
+        let near = ((period * turns + 128) >> 8) as usize;
+        period = bottom(near, 1 + turns as usize / 8) / turns;
+    }
+    let step = ((1u64 << 40) / period.max(1) as u64) as u32;
+    // Where the scale has this step.
+    let (mut low, mut high) = (0, 128 * SEMITONE);
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        if step_of(mid) <= step { low = mid } else { high = mid }
+    }
+    Some(low)
+}
+
+/// Listens for one steady tone, for the tuner.
+pub struct Ear {
+    data: [i16; WINDOW + FAR],
+    at: usize,
+    still: i32,
+    /// Nothing yet, or not enough.
+    fresh: usize,
+}
+
+impl Ear {
+    pub fn new() -> Self { Ear { data: [0; WINDOW + FAR], at: 0, still: 0, fresh: 0 } }
+
+    pub fn hear(&mut self, samples: &[i16]) {
+        for s in samples {
+            self.still += ((*s as i32) << 8).wrapping_sub(self.still) >> 8;
+            self.data[self.at] = (*s as i32 - (self.still >> 8)).clamp(-32767, 32767) as i16;
+            self.at = (self.at + 1) % self.data.len();
+            self.fresh = (self.fresh + 1).min(self.data.len() * 4);
+        }
+    }
+
+    /// The mean loudness of the last eighth of a second.
+    pub fn level(&self) -> i32 { self.data.iter().map(|v| v.unsigned_abs() as i32).sum::<i32>() / self.data.len() as i32 }
+
+    /// The pitch now, 256 to the semitone. None if there is none, or it is too quiet.
+    pub fn pitch(&self) -> Option<i32> {
+        let level = self.level();
+        // The chip takes a moment to wake up, and the noise of a room has no pitch.
+        if self.fresh < self.data.len() * 2 || level < 60 {
+            return None;
+        }
+        // As fine as it goes without running over.
+        let less = (level * 8).ilog2().saturating_sub(11);
+        let mut x = [0i32; WINDOW + FAR];
+        for (i, x) in x.iter_mut().enumerate() {
+            *x = self.data[(self.at + i) % self.data.len()] as i32 >> less;
+        }
+        pitch_here(&x)
+    }
+}
+
+impl Default for Ear {
+    fn default() -> Self { Self::new() }
 }
 
 /// Where it suddenly gets louder.

@@ -58,6 +58,8 @@ pub struct App {
     /// The next picture, and what is on the glass.
     next: Picture,
     shown: Picture,
+    /// The time, for tapping a tempo.
+    clock: Option<ticktimer_server::Ticktimer>,
     /// The player's count of feedings, and ticks since it last changed.
     fed: u32,
     unfed: u32,
@@ -70,7 +72,7 @@ impl App {
         let desk = Desk::new(Songs(store));
         let player = Player::new(Engine::new(&desk.studio.song));
         let (next, shown) = (Picture::new(w, h), Picture::new(w, h));
-        let mut app = Self { screen, desk, player, sound: None, pump: None, door: None, next, shown, fed: 0, unfed: 0 };
+        let mut app = Self { screen, desk, player, sound: None, pump: None, door: None, next, shown, clock: ticktimer_server::Ticktimer::new().ok(), fed: 0, unfed: 0 };
         app.invalidate();
         app.draw();
         app
@@ -92,6 +94,7 @@ impl App {
     pub fn playing(&self) -> bool { self.desk.busy() }
 
     pub fn on_key(&mut self, key: Key) -> Action {
+        self.desk.studio.now = self.clock.as_ref().map_or(0, |c| c.elapsed_ms() as u32);
         let action = self.desk.on_key(key);
         self.follow();
         action
@@ -181,6 +184,7 @@ impl App {
         self.desk.studio.shut_door();
         self.door = None;
         self.desk.studio.end_check();
+        self.desk.studio.end_tools();
         self.desk.studio.forget_making();
         self.desk.studio.conduct(&mut self.player.engine());
         self.player.engine().stop();
