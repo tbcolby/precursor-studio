@@ -10,7 +10,7 @@ use studio_core::engine::Engine;
 use studio_core::picture::Picture;
 use studio_core::studio::Action;
 
-use crate::door::Door;
+use crate::door::{Door, Network};
 use crate::player::{Player, Sound};
 
 /// PDDB dictionary: `song.00` and on, and `open`.
@@ -55,6 +55,7 @@ pub struct App {
     pump: Option<Pump>,
     /// Open while others on the network may fetch and bring songs.
     door: Option<Door>,
+    network: Network,
     /// The next picture, and what is on the glass.
     next: Picture,
     shown: Picture,
@@ -72,7 +73,7 @@ impl App {
         let desk = Desk::new(Songs(store));
         let player = Player::new(Engine::new(&desk.studio.song));
         let (next, shown) = (Picture::new(w, h), Picture::new(w, h));
-        let mut app = Self { screen, desk, player, sound: None, pump: None, door: None, next, shown, clock: ticktimer_server::Ticktimer::new().ok(), fed: 0, unfed: 0 };
+        let mut app = Self { screen, desk, player, sound: None, pump: None, door: None, network: Default::default(), next, shown, clock: ticktimer_server::Ticktimer::new().ok(), fed: 0, unfed: 0 };
         app.invalidate();
         app.draw();
         app
@@ -130,7 +131,7 @@ impl App {
             self.door = None;
         } else if self.door.is_none() {
             // The engine's song may have to stop for a file: it gets its own copy.
-            let opened = Door::open(self.desk.studio.song.clone(), self.player.clone());
+            let opened = Door::open(&mut self.network, self.desk.studio.song.clone(), self.player.clone());
             let (door, at) = match opened {
                 Ok((d, at)) => (Some(d), Ok(at)),
                 Err(e) => (None, Err(e)),

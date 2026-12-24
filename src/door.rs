@@ -25,17 +25,27 @@ pub struct Door {
     news: Receiver<News>,
 }
 
+/// The way to the network service, made when the door is first opened and kept from
+/// then on. The standard library's sockets use the same connection, and dropping the
+/// last manager cuts it for good: nobody would get in any more.
+#[derive(Default)]
+pub struct Network(#[cfg(target_os = "xous")] Option<net::NetManager>);
+
+impl Network {
+    /// This device's own address. On a computer only that computer.
+    fn ip(&mut self) -> Option<Ipv4Addr> {
+        #[cfg(target_os = "xous")]
+        return self.0.get_or_insert_with(net::NetManager::new).get_ipv4_config().map(|c| Ipv4Addr::from(c.addr)).filter(|ip| !ip.is_unspecified());
+        #[cfg(not(target_os = "xous"))]
+        Some(Ipv4Addr::LOCALHOST)
+    }
+}
+
 impl Door {
     /// Open it. Says at which address, or why not.
-    pub fn open(song: Song, player: Player) -> Result<(Self, String), String> {
-        // Only the device's own address, and on a computer only that computer.
-        #[cfg(target_os = "xous")]
-        let (ip, at) = {
-            let ip = net::NetManager::new().get_ipv4_config().map(|c| Ipv4Addr::from(c.addr)).filter(|ip| !ip.is_unspecified());
-            (ip.ok_or("Not on a network. Join one from the main menu first.")?, Ipv4Addr::UNSPECIFIED)
-        };
-        #[cfg(not(target_os = "xous"))]
-        let (ip, at) = (Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST);
+    pub fn open(network: &mut Network, song: Song, player: Player) -> Result<(Self, String), String> {
+        let ip = network.ip().ok_or("Not on a network. Join one from the main menu first.")?;
+        let at = if cfg!(target_os = "xous") { Ipv4Addr::UNSPECIFIED } else { ip };
         if cfg!(target_family = "wasm") {
             return Err("A web page can't open a door. On a Precursor this does.".into());
         }

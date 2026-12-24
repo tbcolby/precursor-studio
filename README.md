@@ -124,7 +124,7 @@ On a computer, by the tests and by `tools/cycles`:
 - Recordings are kept in eight bits and at 8,000 samples a second: about like a telephone. More than an octave above where they were made they get rough.
 - The microphone has only been tried in the emulator, with a sound file in its place. That goes for the tuner as well: it has never heard a string.
 - One note at a time on each track, except the last, which plays chords of up to four.
-- The door has been tried with real connections on a computer, not on the device's own wireless network: the emulator has none.
+- The door has been tried with real connections on a computer, and on real Xous in the emulator with a program on the same machine as the caller. Not over the device's own wireless network: the emulator has none.
 - The page behind the door isn't encrypted. Recordings don't come along in a song's text.
 - The audio chip hands out what the microphone hears whenever it takes sound. Studio throws that away unless the page says it is recording.
 

@@ -1,5 +1,9 @@
 # Changes
 
+## 0.10.1: The door opens again
+
+- The door worked once. Opened a second time, it said the network couldn't be used, and then Studio stopped. It opens as often as you like now, also after leaving Studio and coming back. Found and tried on real Xous in the emulator, with a program on the same machine fetching the song's text through the door.
+
 ## 0.10.0: Your first song, in three keys
 
 - **Something of your own in the first minute.** The very first time, Studio says hello: Space plays a song, Enter makes up a new one for you, already playing. `b` makes up another. Press `0` and you are on stage with it. It is kept in Songs. Any other key does what it always does, and the hello is gone.
