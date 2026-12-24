@@ -6,6 +6,7 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 
 ## What it does
 
+- **The first minute**: Enter makes up a song for you and plays it, `b` another one, `0` puts you on stage with it. Studio says so when it is opened for the first time.
 - **Beat** (F1): 16 steps, eight tracks, 16 patterns. It opens with a beat already there. Space plays it, Enter puts a step in or takes it away, and the music doesn't stop for it.
 - **Ideas** (F1 twice): surprise me, for one track or the whole band, always in key. Or do it by hand: hits spread evenly round a circle, notes that follow the chords, and on the chord track the chords of your key on two rows of letters, with the ones that go well next marked.
 - **Two rows of letters are a piano.** If the song has a scale, only notes of that scale are on the keys. On the drum tracks they are drums, soft below and loud above. With `c` on, what you play is written into the pattern.
@@ -84,11 +85,12 @@ On a computer, by the tests and by `tools/cycles`:
 - **No false tones** louder than 53 dB below the note, for every wave, bell and organ setting tried; 45 dB for the voice.
 - **Vowels** have their two lowest humps where tables of measured voices have them.
 - **The room** dies away evenly, over 0.6 seconds at 20 and 2.7 at 100.
-- **No clicks**: starting, starting again and stopping never jump by more than the notes themselves do plus a thirtieth of full loudness.
+- **No clicks**: starting, starting again and stopping never jump by more than the notes themselves do plus a thirtieth of full loudness. The same for letting go of the sweep, a turn of the volume, and opening another song under a sounding note.
 - **Always the same**: a song gives the same samples however many are asked for at once. Checksums of all ten are in `core/tests/checksums.txt`.
 - **A take is the same again**: 60 songs played live with 40 random moves each, saved, opened and played again: 4.1 million samples, none different.
-- **Processor**: 1,540 to 2,420 cycles a sample on average for nine of the songs, 3,370 for Paper boats. Every sound at its most expensive, eight at once, with room and tape: 5,600 for organs, the worst. The device has 12,500. This is a RISC-V program run in a counting simulator with guessed costs for memory and multiplication; cache misses are not counted, so the real number will be higher. Starting takes about 0.3 seconds by the same count.
-- **Memory**: at most 280 KB, after 3,000 random keys and with the recordings full and the longest take there is.
+- **Processor**: 1,550 to 2,450 cycles a sample on average for nine of the songs, 3,390 for Paper boats. Every sound at its most expensive, eight at once, with room and tape: 5,600 for organs, the worst. The device has 12,500. This is a RISC-V program run in a counting simulator with guessed costs for memory and multiplication; cache misses are not counted, so the real number will be higher.
+- **A day of random playing**, four times: 24 hours and 88,000 keys each, nothing stuck, never past the limit, and no crackle that the test's ruler finds. The ruler finds every bad sample in a smooth sound, but only a few in a hundred in loud music, so it shows what goes wrong often, not what goes wrong once. And ten minutes of random keys in the emulator, with saving in between: no gap in the sound.
+- **Memory**: at most 230 KB, after 3,000 random keys and with the recordings full and the longest take there is.
 - **Recordings**: the pitch is found within 1 cent for steady tones from 75 to 820 Hz, and any recording plays any note within 1 cent.
 - **The sound file is the song**: the same samples as from the loudspeaker at full volume, once through and to the end, for every song and for a take.
 - **Square codes** are dot for dot those of another program, in all 21 sizes, and the Mac's own reader reads them off pictures of the screen. 3,000 damaged texts: every one refused, or not really damaged.
@@ -107,7 +109,7 @@ On a computer, by the tests and by `tools/cycles`:
 | | `volume` | One byte |
 
 - The songs that come with it can't be changed. The first change makes a song of your own, named "My night bus" for example. There is room for 24.
-- Saved two seconds after the last key, a minute while music plays (writing might make it stumble), and on leaving the app.
+- Saved two seconds after the last key, a minute while music plays (writing might make it stumble), when the list of songs is opened, and on leaving the app.
 - A song that is damaged, or that a newer version wrote, stays in the list and is never written over.
 - If saving fails, it says so, keeps the song open and tries again. It won't open another one until it is saved.
 - A deleted song is really deleted when you leave the list of songs, or the app.

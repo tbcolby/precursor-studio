@@ -85,6 +85,14 @@ impl Picture {
         (0..self.w).contains(&x) && (0..self.h).contains(&y) && self.bits[y as usize * self.stride + x as usize / 32] >> (x % 32) & 1 == 1
     }
 
+    /// Every second row off: what is behind a question. By dots it would look softer, but take the device thousands of boxes more.
+    pub fn fade(&mut self, y0: i32, y1: i32) {
+        for y in (y0.max(0)..y1.min(self.h)).filter(|y| y & 1 == 1) {
+            let row = y as usize * self.stride;
+            self.bits[row..row + self.stride].fill(0);
+        }
+    }
+
     pub fn dot(&mut self, x: i32, y: i32, ink: Ink) { self.bits_at(x, y, 1, ink); }
 
     /// Up to 32 dots of a row at once: the lowest bit is the one at `x`.

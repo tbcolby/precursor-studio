@@ -143,7 +143,7 @@ impl App {
                 News::Came(song) => {
                     self.door = None;
                     self.desk.studio.shut_door();
-                    if let Err(e) = self.desk.receive(*song) {
+                    if let Err(e) = self.give(*song) {
                         self.desk.studio.say = e;
                     }
                 }
@@ -152,9 +152,10 @@ impl App {
         }
     }
 
-    /// A song as text, from whoever has one. Err: why it isn't one.
-    pub fn give(&mut self, text: &[u8]) -> Result<(), String> {
-        let r = self.desk.receive_text(text);
+    /// A song from somewhere else, `studio_core::away::from_text` for one that is
+    /// text. Err: why it can't be kept.
+    pub fn give(&mut self, song: studio_core::song::Song) -> Result<(), String> {
+        let r = self.desk.receive(song);
         self.follow();
         r
     }

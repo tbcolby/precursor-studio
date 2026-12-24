@@ -123,6 +123,8 @@ pub struct Engine {
     slow: i32,
     master: Filter,
     swept: i32,
+    /// Which side of the middle the sweep was on. It changes only once nothing of it is heard.
+    thin: bool,
     hall: Room,
     reel: Reel,
     dc: (i32, i32),
@@ -137,6 +139,8 @@ pub struct Engine {
     held_back: i32,
     /// Set by whoever listens. Not part of the song.
     volume: i32,
+    /// The volume at the end of the last block. It gets to the other one in the next.
+    was: i32,
     // How loud each track has been, for the meters and for [`Engine::balance`].
     peak: [i32; TRACKS],
     power: [u64; TRACKS],
@@ -201,6 +205,7 @@ impl Engine {
             slow: 0,
             master: Filter::default(),
             swept: 0,
+            thin: false,
             hall: Room::new(),
             reel: Reel::new(),
             dc: (0, 0),
@@ -211,6 +216,7 @@ impl Engine {
             gain: ONE,
             held_back: ONE,
             volume: ONE,
+            was: ONE,
             peak: [0; TRACKS],
             power: [0; TRACKS],
             counted: [0; TRACKS],
@@ -234,26 +240,32 @@ impl Engine {
         self.row = self.row.min(song.head.row_count.max(1) - 1);
     }
 
-    /// Start from the top, always exactly the same way.
-    pub fn play(&mut self, from: From) {
+    /// Nothing sounds from here on, but for a fade of a few milliseconds from
+    /// where the sound was.
+    fn cut(&mut self) {
         self.voices.iter_mut().for_each(Voice::silence);
         self.line.fill(0);
-        self.rolls = [None; TRACKS];
         (self.at, self.echo, self.dull, self.slow, self.late) = (0, 0, 0, 0, self.echo_length());
-        (self.master, self.swept, self.dc) = (Filter::default(), 0, (0, 0));
-        (self.duck, self.ducked, self.count, self.sweep) = (0, ONE, 0, 0);
+        (self.master, self.swept, self.thin, self.dc) = (Filter::default(), 0, false, (0, 0));
+        (self.duck, self.ducked) = (0, ONE);
+        self.hall.clear(self.song.head.room);
+        self.reel.clear(self.song.head.tape);
+        (self.low, self.high, self.ahead, self.room, self.gain) = (0, 0, [0; BLOCK], ONE, ONE);
+        self.tail = if self.quiet() { 0 } else { self.last };
+        self.given = BLOCK;
+    }
+
+    /// Start from the top, always exactly the same way.
+    pub fn play(&mut self, from: From) {
+        self.cut();
+        self.rolls = [None; TRACKS];
+        (self.count, self.sweep) = (0, 0);
         (self.step, self.until, self.time, self.next) = (0, 0, 0, None);
         self.tricks = [false; TRICKS];
         (self.crash, self.go, self.stay, self.again) = (false, None, false, None);
         (self.now, self.began, self.ended) = (Moment::default(), None, None);
         self.log.clear();
         self.skip = None;
-        self.hall.clear(self.song.head.room);
-        self.reel.clear(self.song.head.tape);
-        (self.low, self.high, self.ahead, self.room, self.gain) = (0, 0, [0; BLOCK], ONE, ONE);
-        // What sounded until now fades from where it was.
-        self.tail = if self.quiet() { 0 } else { self.last };
-        self.given = BLOCK;
         self.playing = true;
         match from {
             From::Pattern(p) => (self.whole, self.pattern) = (false, p % PATTERNS as u8),
@@ -359,14 +371,12 @@ impl Engine {
     /// Everything off within a few milliseconds.
     pub fn hush(&mut self) {
         self.stop();
-        self.line.fill(0);
-        self.hall.clear(self.song.head.room);
+        self.cut();
     }
 
     /// Hush, at once and altogether: the next sound begins from nothing.
     pub fn clear(&mut self) {
         self.hush();
-        self.voices.iter_mut().for_each(Voice::silence);
         (self.last, self.tail, self.quiet, self.take) = (0, 0, u32::MAX / 2, None);
     }
 
@@ -737,10 +747,13 @@ impl Engine {
 
         // Together, through the sweep, and never past the edge.
         let by = (press - self.ducked) / BLOCK as i32;
-        let target = if self.sweep == 0 { 0 } else { ONE };
+        if self.swept == 0 && self.sweep != 0 {
+            self.thin = self.sweep > 0;
+        }
+        let target = if self.sweep == 0 || (self.sweep > 0) != self.thin { 0 } else { ONE };
         let sweeping = target != 0 || self.swept != 0;
         let wet = (target - self.swept).clamp(-ONE / 16, ONE / 16);
-        let f = Bend::new(cutoff(if self.sweep > 0 { (self.sweep * 7 / 10) as u8 } else { (100 + self.sweep * 3 / 4) as u8 }), 35);
+        let f = Bend::new(cutoff(if self.thin { self.sweep.max(0) * 7 / 10 } else { 100 + self.sweep.min(0) * 3 / 4 } as u8), 35);
         // 9 dB up or down at the ends, 12 for the push.
         let h = &self.song.head;
         let turn = |k: u8, far: i32| exp2((k as i32 - 50) * far) >> 1;
@@ -753,7 +766,7 @@ impl Engine {
             let mut x = mix[i] + part(under[i], self.ducked);
             if sweeping {
                 let (low, _, high) = self.master.run(x, &f);
-                let y = if self.sweep > 0 { high } else { low };
+                let y = if self.thin { high } else { low };
                 x += part(y - x, self.swept);
             }
             // Nothing below 20 Hz: it is only heat in the speaker.
@@ -784,13 +797,14 @@ impl Engine {
             self.scope[(self.clock as usize + i) % 256] = (y >> 8) as i8;
             loudest |= y.unsigned_abs();
             *dry = y as i16;
-            self.ready[i] = (part(y, self.volume) + self.tail).clamp(-32000, 32000) as i16;
+            let v = self.was + (self.volume - self.was) * (i as i32 + 1) / BLOCK as i32;
+            self.ready[i] = (part(y, v) + self.tail).clamp(-32000, 32000) as i16;
             self.tail -= self.tail / 32 + self.tail.signum();
         }
         if let Some(t) = self.take.as_mut().filter(|t| t.from == tape::From::Studio) {
             t.hear(&dry);
         }
-        (self.gain, self.room, self.ahead) = (gain, room, now);
+        (self.gain, self.room, self.ahead, self.was) = (gain, room, now, self.volume);
         self.held_back = self.held_back.min(gain);
         self.swept += wet;
         self.quiet = if any || loudest > 8 || most > 8 { 0 } else { self.quiet.saturating_add(1) };

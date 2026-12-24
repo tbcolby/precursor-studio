@@ -1,5 +1,14 @@
 # Changes
 
+## 0.10.0: Your first song, in three keys
+
+- **Something of your own in the first minute.** The very first time, Studio says hello: Space plays a song, Enter makes up a new one for you, already playing. `b` makes up another. Press `0` and you are on stage with it. It is kept in Songs. Any other key does what it always does, and the hello is gone.
+- **Less work**: a quarter less for the processor while music plays on Beat, Song and Ideas, an eighth on the mixer, 7% on stage. Only what moved is drawn again.
+- **Smaller**: 230 KB of memory at most instead of 280, and the third of a second the engine took to get ready is gone. Its tables are now worked out beforehand.
+- **A day of music**, 24 hours with 88,000 keys pressed at random, listened to by a program that looks for crackles. It found six, and they are put right: letting go of a sweep towards thin, opening another song while one plays, leaving the tuner while it sounds, a big step of the volume, turning down a filter that was all open, and another machine or a big turn of a knob under a note. Then four such days, each with other keys: none.
+- The list of songs opens at the song you have open, and a new one is on it at once, also while it plays.
+- What is behind a question now steps back, so that you see what you are asked.
+
 ## 0.9.0: Ten songs, and a lesson
 
 - **A lesson that teaches by playing.** `b` on the list of songs. Nine short steps on the real pages, with the real keys, while it plays: a kick, a snare, hats, a bass, chords, a tune, and then the stage. At the end there is a song, and you made it. F4 ends it at any time.

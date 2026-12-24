@@ -289,7 +289,7 @@ fn the_lesson_works_as_written() {
 
 #[test]
 fn what_it_says_fits() {
-    for (title, lines) in LESSON {
+    for (title, lines) in LESSON.into_iter().chain(HELLO) {
         assert!(Picture::width(title, Face::Bold) < 240, "{title}");
         for l in lines {
             assert!(Picture::width(l, Face::Small) < 304, "{l}");

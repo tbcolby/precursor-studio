@@ -284,3 +284,51 @@ fn a_pushed_tone_stays_clean() {
         assert!(hard.1 > 15000.0 && hard.0 < soft.0 + 0.5);
     }
 }
+
+/// Letting go of the sweep, turning it to the other side, opening another song
+/// or stopping the tuner's note: none of it may click.
+#[test]
+fn no_click_on_the_way_out() {
+    // One long, smooth note: anything sharp in it is a mistake.
+    let mut song = SONGS[0].song();
+    song.head.patches[4] = Patch { machine: Machine::Wave, knobs: [0, 0, 0, 0, 100, 0, 50, 0, 0, 100, 100, 50, 50, 0, 0, 80] };
+    let sharpest = |x: &[i16]| x.windows(3).map(|w| (w[0] as i32 - 2 * w[1] as i32 + w[2] as i32).abs()).max().unwrap();
+    let sing = |then: &dyn Fn(&mut Engine)| {
+        let mut worst = 0;
+        // Wherever in the wave it happens.
+        for wait in (4000..4600).step_by(37) {
+            let mut e = Engine::new(&song);
+            e.note(4, 45, 100, 0);
+            e.sweep(60);
+            e.render(&mut vec![0; wait]);
+            then(&mut e);
+            let mut x = vec![0; 2000];
+            e.render(&mut x);
+            worst = worst.max(sharpest(&x));
+        }
+        worst
+    };
+    let calm = sing(&|_| {});
+    for (what, sharp) in [
+        ("let go", sing(&|e| e.sweep(0))),
+        ("over to the other side", sing(&|e| e.sweep(-20))),
+        ("another song", sing(&|e| {
+            e.hush();
+            e.sync(&SONGS[3].song());
+        })),
+        ("the volume, a lot", sing(&|e| e.set_volume(30))),
+        ("the filter, from all open", sing(&|e| {
+            let mut s = song.clone();
+            s.head.patches[4].knobs[knob::CUT] = 60;
+            e.sync(&s);
+        })),
+        ("another machine", sing(&|e| {
+            let mut s = song.clone();
+            s.head.patches[4].machine = Machine::Fm;
+            e.sync(&s);
+        })),
+    ] {
+        println!("{what}: {sharp}, {calm} without");
+        assert!(sharp < calm + 700, "{what}: {sharp}, {calm} without");
+    }
+}

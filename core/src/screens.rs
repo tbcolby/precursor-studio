@@ -46,7 +46,10 @@ pub fn draw(s: &Studio, p: &mut Picture) {
     header(s, p);
     footer(s, p);
     if let Some(at) = s.lesson.filter(|_| s.naming.is_none() && !s.asking) {
-        lesson(s, p, at);
+        card(s, p, LESSON[at], at, LESSON.len());
+    }
+    if let Some(at) = s.hello.filter(|_| s.naming.is_none()) {
+        card(s, p, HELLO[at], at, HELLO.len());
     }
     if s.asking {
         let own = s.shelf.get(s.pick.wrapping_sub(SONGS.len() + 1)).map_or("this song", |n| n.as_str());
@@ -65,6 +68,7 @@ pub fn draw(s: &Studio, p: &mut Picture) {
 fn question(p: &mut Picture, title: &str, more: &str, keys: &str) -> Area {
     let (w, h) = p.size();
     let a = area(22, h / 2 - 54, w - 44, 104);
+    p.fade(HEAD, h - FOOT);
     p.pill(area(a.x0 - 4, a.y0 - 4, w - 36, 112), Light);
     p.pill(a, Dark);
     p.pill(a.inside(2), Light);
@@ -132,6 +136,7 @@ fn footer(s: &Studio, p: &mut Picture) {
     let hint = match s.page {
         _ if !s.say.is_empty() => s.say.as_str(),
         _ if s.lesson.is_some() => "F4: end the lesson   ?: all keys",
+        _ if s.hello == Some(0) => "Space: play and stop   Enter: a new song   ?: all keys",
         Page::Beat if s.block().is_some() => "C: copy   n m: change   Backspace: empty   B: let go",
         Page::Beat if s.top => "Enter: into the pattern   C: copy   V: paste",
         Page::Beat if s.playing() => "Space: stop   Enter: step on or off   ?: all keys",
@@ -1194,9 +1199,9 @@ fn tuner(s: &Studio, p: &mut Picture) {
     p.text(14, y + 76, Small, Dark, about);
 }
 
-// ---- The lesson ----
+// ---- The lesson and the welcome ----
 
-fn lesson(s: &Studio, p: &mut Picture, at: usize) {
+fn card(s: &Studio, p: &mut Picture, (title, lines): (&str, [&str; 2]), at: usize, of: usize) {
     let (w, h) = p.size();
     // Where nothing is that the step needs.
     let y = match s.page {
@@ -1208,10 +1213,9 @@ fn lesson(s: &Studio, p: &mut Picture, at: usize) {
     let a = area(4, y, w - 8, 60);
     p.fill(area(0, a.y0 - 2, w, 64), Light);
     p.pill(a, Dark);
-    let (title, lines) = LESSON[at];
     p.text(a.x0 + 10, a.y0 + 8, Bold, Light, title);
-    for i in 0..LESSON.len() as i32 {
-        let dot = area(a.x1 - 10 - (LESSON.len() as i32 - i) * 7, a.y0 + 10, 4, 4);
+    for i in 0..of as i32 {
+        let dot = area(a.x1 - 10 - (of as i32 - i) * 7, a.y0 + 10, 4, 4);
         if i as usize <= at { p.fill(dot, Light) } else { p.fill(area(dot.x0 + 1, dot.y0 + 1, 2, 2), Light) }
     }
     for (i, l) in lines.iter().enumerate() {

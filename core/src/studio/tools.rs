@@ -127,7 +127,8 @@ impl Studio {
         e.ear = None;
         match o {
             None => {
-                e.stop();
+                // Before the song's sounds take the place of the tool's.
+                e.hush();
                 e.sync(&self.song);
                 e.mutes = self.mutes;
             }

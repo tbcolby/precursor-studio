@@ -1,7 +1,6 @@
 //! Whole-number mathematics for sound. Nothing here uses a floating point
 //! number, so the same song gives the same samples on every machine.
 
-use alloc::vec::Vec;
 
 /// Samples a second.
 pub const RATE: u32 = 8000;
@@ -100,10 +99,27 @@ const FASTEST: [u32; 12] = {
 const SHAPE_LEN: usize = 4 * 512 + 3 * 256 + 5 * 128;
 const SINE_BITS: u32 = 10;
 
-/// Tables made once at the start: about 50 KB.
+/// One more than a turn, so that a neighbour is always there.
+const SINE_LEN: usize = (1 << SINE_BITS) + 1;
+
+/// The tables, worked out beforehand by the formula in the tests below, which
+/// check every number. They stay in flash: 50 KB less memory, and nothing to wait
+/// for at the start.
+static TABLES: [i16; SINE_LEN + SHAPES.len() * SHAPE_LEN] = {
+    let bytes = include_bytes!("waves.bin");
+    let mut all = [0; SINE_LEN + SHAPES.len() * SHAPE_LEN];
+    assert!(bytes.len() == 2 * all.len());
+    let mut i = 0;
+    while i < all.len() {
+        all[i] = i16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]);
+        i += 1;
+    }
+    all
+};
+
 pub struct Tables {
-    sine: Vec<i16>,
-    waves: Vec<i16>,
+    sine: &'static [i16],
+    waves: &'static [i16],
 }
 
 /// One level of one shape.
@@ -113,65 +129,13 @@ pub struct Wave<'a> {
     pub shift: u32,
 }
 
-/// Strength of overtone `h` in a shape, times 65536.
-fn overtone(shape: usize, h: u32) -> i32 {
-    let odd = h % 2 == 1;
-    let one = 65536 / h as i32;
-    match shape {
-        0 => (h == 1) as i32 * 65536,
-        1 if odd => one / h as i32 * if h % 4 == 1 { 1 } else { -1 },
-        2 => one,
-        3 if odd => one,
-        // A narrow pulse: every fifth overtone is missing.
-        4 => ((sin30((h * 5) % 50 * (u32::MAX / 100)) as i64 * one as i64) >> 30) as i32,
-        5 => match h {
-            1 => 60000,
-            2 => 52000,
-            3 => 30000,
-            4 => 34000,
-            6 => 15000,
-            8 => 18000,
-            _ => 0,
-        },
-        // Humps around the third and the eighth overtone, like an open mouth.
-        6 => {
-            let hump = |at: i32, wide: i32, tall: i32| tall * wide / (wide + (h as i32 - at) * (h as i32 - at));
-            hump(1, 2, 30000) + hump(4, 3, 52000) + hump(9, 4, 26000) + one / 8
-        }
-        _ => 0,
-    }
-}
-
 impl Default for Tables {
     fn default() -> Self { Self::new() }
 }
 
 impl Tables {
     pub fn new() -> Self {
-        let n = 1usize << SINE_BITS;
-        // One more than a turn, so that a neighbour is always there.
-        let sine: Vec<i16> = (0..=n).map(|i| (sin30((i << (32 - SINE_BITS)) as u32) / 32770) as i16).collect();
-        let mut waves = Vec::with_capacity(SHAPES.len() * SHAPE_LEN);
-        let mut sum = alloc::vec![0i64; 512];
-        let fine: Vec<i32> = (0..512u32).map(|i| sin30(i << 23)).collect();
-        for shape in 0..SHAPES.len() {
-            for (most, bits) in LEVELS {
-                // The same power in every shape and level.
-                let power: i64 = (1..=most).map(|h| (overtone(shape, h) as i64).pow(2) >> 16).sum();
-                let level = isqrt((power as u64) << 16) as i64;
-                let len = 1usize << bits;
-                sum[..len].fill(0);
-                for h in 1..=most {
-                    let strong = overtone(shape, h) as i64;
-                    if strong != 0 {
-                        for (i, s) in sum[..len].iter_mut().enumerate() {
-                            *s += (fine[((i as u32 * h) as usize % len) << (9 - bits)] as i64 * strong) >> 16;
-                        }
-                    }
-                }
-                waves.extend(sum[..len].iter().map(|s| ((s * 13000 / level) >> 14).clamp(-32767, 32767) as i16));
-            }
-        }
+        let (sine, waves) = TABLES.split_at(SINE_LEN);
         Self { sine, waves }
     }
 
@@ -269,6 +233,7 @@ impl Noise {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     #[test]
     fn sine_is_a_sine() {
@@ -308,6 +273,69 @@ mod tests {
         }
         assert_eq!((loudness(0), loudness(100)), (0, 65536));
         assert!(fade(blocks(100)) < 1 << 30);
+    }
+
+    /// Strength of overtone `h` in a shape, times 65536.
+    fn overtone(shape: usize, h: u32) -> i32 {
+        let odd = h % 2 == 1;
+        let one = 65536 / h as i32;
+        match shape {
+            0 => (h == 1) as i32 * 65536,
+            1 if odd => one / h as i32 * if h % 4 == 1 { 1 } else { -1 },
+            2 => one,
+            3 if odd => one,
+            // A narrow pulse: every fifth overtone is missing.
+            4 => ((sin30((h * 5) % 50 * (u32::MAX / 100)) as i64 * one as i64) >> 30) as i32,
+            5 => match h {
+                1 => 60000,
+                2 => 52000,
+                3 => 30000,
+                4 => 34000,
+                6 => 15000,
+                8 => 18000,
+                _ => 0,
+            },
+            // Humps around the third and the eighth overtone, like an open mouth.
+            6 => {
+                let hump = |at: i32, wide: i32, tall: i32| tall * wide / (wide + (h as i32 - at) * (h as i32 - at));
+                hump(1, 2, 30000) + hump(4, 3, 52000) + hump(9, 4, 26000) + one / 8
+            }
+            _ => 0,
+        }
+    }
+
+    /// Every number in the file is what the formula says. To make the file again:
+    /// `WAVES=1 cargo test --lib tables_are`.
+    #[test]
+    fn tables_are_worked_out_right() {
+        let n = 1usize << SINE_BITS;
+        let sine: Vec<i16> = (0..=n).map(|i| (sin30((i << (32 - SINE_BITS)) as u32) / 32770) as i16).collect();
+        let mut waves = Vec::with_capacity(SHAPES.len() * SHAPE_LEN);
+        let mut sum = alloc::vec![0i64; 512];
+        let fine: Vec<i32> = (0..512u32).map(|i| sin30(i << 23)).collect();
+        for shape in 0..SHAPES.len() {
+            for (most, bits) in LEVELS {
+                // The same power in every shape and level.
+                let power: i64 = (1..=most).map(|h| (overtone(shape, h) as i64).pow(2) >> 16).sum();
+                let level = isqrt((power as u64) << 16) as i64;
+                let len = 1usize << bits;
+                sum[..len].fill(0);
+                for h in 1..=most {
+                    let strong = overtone(shape, h) as i64;
+                    if strong != 0 {
+                        for (i, s) in sum[..len].iter_mut().enumerate() {
+                            *s += (fine[((i as u32 * h) as usize % len) << (9 - bits)] as i64 * strong) >> 16;
+                        }
+                    }
+                }
+                waves.extend(sum[..len].iter().map(|s| ((s * 13000 / level) >> 14).clamp(-32767, 32767) as i16));
+            }
+        }
+        let all: Vec<i16> = sine.into_iter().chain(waves).collect();
+        if std::env::var("WAVES").is_ok() {
+            std::fs::write("src/waves.bin", all.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()).unwrap();
+        }
+        assert!(all == TABLES);
     }
 
     /// No table holds anything above the overtone it promises.

@@ -82,7 +82,14 @@ struct Bench {
 }
 
 impl Bench {
+    /// Somebody who has seen the welcome.
     fn new(b: &Drawer) -> Self {
+        let mut b = Self::fresh(b);
+        b.desk.studio.hello = None;
+        b
+    }
+
+    fn fresh(b: &Drawer) -> Self {
         let desk = Desk::new(b.clone());
         let engine = Engine::new(&desk.studio.song);
         Bench { desk, engine }
@@ -181,6 +188,192 @@ fn random_keys() {
     assert_eq!(seen.len(), 13, "{seen:?}");
 }
 
+/// The first minute: a song plays, a new one is made up, it is played on stage and kept.
+#[test]
+fn the_first_minute() {
+    let shelf = Drawer::default();
+    let mut b = Bench::fresh(&shelf);
+    b.keys(" ~~~ad~~");
+    assert!(b.desk.studio.playing() && b.desk.studio.hello == Some(0));
+    b.keys("\n~~");
+    let s = &b.desk.studio;
+    assert_eq!((s.hello, s.page, s.playing(), s.song.head.name.as_str(), s.song.bars()), (Some(1), Page::Ideas, true, "First song", 4));
+    let first = s.song.clone();
+    assert!(first.patterns[..4].iter().all(|p| p.tracks[..6].iter().all(|t| t.iter().any(|s| s.on()))));
+    b.keys("b~~~");
+    assert!(b.desk.studio.song != first && b.desk.studio.hello == Some(1));
+    let mine = b.desk.studio.song.clone();
+    b.keys("0");
+    b.wait(200);
+    let s = &b.desk.studio;
+    assert!(s.hello == Some(2) && s.page == Page::Stage && s.look.song, "on stage it is the whole song");
+    b.keys("m~~z~~1~~~1~~\x04");
+    // It plays on, and whoever looks for the song finds it.
+    b.keys("\x03\x03");
+    assert!(b.desk.studio.playing() && b.desk.studio.shelf.iter().any(|n| n.as_str() == "First song"));
+    assert_eq!(b.desk.studio.pick, SONGS.len() + 1);
+    b.keys("\x04\x04");
+    assert_eq!(b.desk.studio.hello, None);
+    b.keys(" ");
+    b.wait(300);
+    // Another day: the song is there, and nobody says welcome again.
+    let c = Bench::fresh(&shelf);
+    assert!(c.desk.studio.hello.is_none() && c.desk.studio.song.patterns == mine.patterns);
+
+    // It never gets in the way: any other key does what it always does.
+    for key in "bcnmvzx?,.123456789!BCVNM0<>^_\x01\x02\x03".chars() {
+        let (mut a, mut b) = (Bench::fresh(&Drawer::default()), Bench::new(&Drawer::default()));
+        a.keys(&key.to_string());
+        b.keys(&key.to_string());
+        assert!(a.desk.studio.hello.is_none() && a.desk.studio.page == b.desk.studio.page && a.desk.studio.song == b.desk.studio.song, "{key}");
+    }
+    let mut a = Bench::fresh(&Drawer::default());
+    assert_eq!(a.desk.studio.on_key(Key::F(4)), Action::Leave);
+    // Whatever is pressed after it has made a song.
+    for round in 0..40 {
+        let mut d = Dice(round);
+        let mut b = Bench::fresh(&Drawer::default());
+        let mut p = canvas();
+        b.keys("\n");
+        for _ in 0..80 {
+            b.key(random_key(&mut d));
+            b.wait(1);
+            screens::draw(&b.desk.studio, &mut p);
+        }
+    }
+}
+
+/// How far around a jump the ruler looks.
+const NEAR: usize = 450;
+
+/// Places where one sample jumps out of a sound that is smooth before and after
+/// it: what a gap, a wrong number or a hard cut sounds like. A drum also jumps,
+/// but then goes on. The edges of a low saw come back with every wave.
+fn crackles(x: &[i16]) -> Vec<usize> {
+    let bend = |i: usize| (x[i - 1] as i32 - 2 * x[i] as i32 + x[i + 1] as i32).abs();
+    let most = |r: std::ops::Range<usize>| r.map(bend).max().unwrap();
+    (NEAR..x.len() - NEAR)
+        .filter(|i| {
+            let b = bend(*i);
+            b > 1500 && b > 5 * most(i - 40..i - 2) && b > 5 * most(i + 3..i + 40) && b > 3 * most(i - NEAR + 1..i - 40) && b > 3 * most(i + 40..i + NEAR - 1)
+        })
+        .collect()
+}
+
+/// A day of music while somebody presses anything at all:
+/// `cargo test --release --test desk a_day -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn a_day() {
+    let hours: usize = std::env::var("HOURS").ok().and_then(|h| h.parse().ok()).unwrap_or(24);
+    let seed: u64 = std::env::var("SEED").ok().and_then(|h| h.parse().ok()).unwrap_or(5);
+    let threads: Vec<_> = (0..2)
+        .map(|half| {
+            std::thread::spawn(move || {
+                let (mut found, mut keys, mut loud, mut played, mut most) = (vec![], 0u64, 0i32, 0u64, 0);
+                for hour in (half..hours).step_by(2) {
+                    let mut d = Dice(hour as u64 * 77 + seed);
+                    let mut b = Bench::fresh(&Drawer::default());
+                    b.desk.studio.microphone = true;
+                    let (mut p, mut shown) = (canvas(), canvas());
+                    let mut x = vec![0i16; 2 * NEAR];
+                    let mut wait = 0;
+                    for tick in 0..3600 * 8000 / 496 {
+                        if wait == 0 {
+                            b.desk.studio.now = tick * 62;
+                            b.key(random_key(&mut d));
+                            keys += 1;
+                            // It should play, most of the time.
+                            if !b.desk.studio.playing() && d.up_to(3) == 0 {
+                                b.key(Key::Char(' '));
+                            }
+                            wait = [1, 2, 4, 8, 20, 60][d.up_to(6)];
+                        }
+                        wait -= 1;
+                        let at = x.len();
+                        x.resize(at + 496, 0);
+                        b.engine.render(&mut x[at..]);
+                        if b.engine.listening() {
+                            b.engine.hear(&std::array::from_fn::<i16, 496, _>(|i| ((i * 37 % 101) as i16 - 50) * 60));
+                        }
+                        if b.desk.tick(&mut b.engine, 0) | b.desk.save_if_due() {
+                            screens::draw(&b.desk.studio, &mut p);
+                            let mut boxes = 0;
+                            p.changes(&mut shown, |_, _| boxes += 1);
+                            most = most.max(boxes);
+                        }
+                        played += b.desk.studio.playing() as u64;
+                        loud = loud.max(x[at..].iter().map(|v| (*v as i32).abs()).max().unwrap());
+                        if x.len() > 8000 {
+                            found.extend(crackles(&x).iter().map(|i| (hour, tick, *i, b.desk.studio.page, b.desk.studio.song.head.name.as_str().to_string())));
+                            x.drain(..x.len() - 2 * NEAR);
+                        }
+                    }
+                }
+                (found, keys, loud, played, most)
+            })
+        })
+        .collect();
+    let (mut all, mut keys, mut loud, mut played) = (vec![], 0, 0, 0);
+    for t in threads {
+        let t = t.join().unwrap();
+        println!("most boxes {}", t.4);
+        all.extend(t.0);
+        (keys, loud, played) = (keys + t.1, loud.max(t.2), played + t.3);
+    }
+    println!("{hours} hours, {} of them playing, {keys} keys, {loud} at the loudest, {} crackles", played * 62 / 3_600_000, all.len());
+    all.iter().take(20).for_each(|f| println!("{f:?}"));
+    assert!(all.is_empty() && loud <= 32_000);
+}
+
+/// The ruler for that: it hears one bad sample in a smooth sound, always. In
+/// loud music full of hats it only hears a few in a hundred, so it finds what
+/// goes wrong again and again, and may miss what goes wrong once.
+#[test]
+fn crackles_are_found() {
+    let smooth: Vec<i16> = (0..4000).map(|i| ((i as f64 * 0.2).sin() * 9000.0) as i16).collect();
+    assert!(crackles(&smooth).is_empty());
+    for i in (500..3500).step_by(7) {
+        let mut x = smooth.clone();
+        x[i] += 4000;
+        assert!(!crackles(&x).is_empty());
+    }
+    let (mut bad, mut gaps) = (0, 0);
+    for s in &SONGS {
+        let mut e = Engine::new(&s.song());
+        e.play(studio_core::engine::From::Row(0));
+        let mut x = vec![0; 400_000];
+        e.render(&mut x);
+        assert!(crackles(&x).is_empty());
+        for at in (1000..398_000).step_by(3989) {
+            let mut y = x[at - 500..at + 900].to_vec();
+            y[500] = y[500].wrapping_add(6000);
+            bad += !crackles(&y).is_empty() as i32;
+            y.copy_from_slice(&x[at - 500..at + 900]);
+            y[500..756].fill(0);
+            gaps += !crackles(&y).is_empty() as i32;
+        }
+    }
+    println!("in loud music: {bad} of 980 bad samples and {gaps} of 980 gaps found");
+    assert!(bad > 0 && gaps > 0);
+}
+
+/// Different people get different first songs.
+#[test]
+fn nobody_gets_the_same() {
+    let songs: Vec<Song> = (0..20)
+        .map(|i| {
+            let mut b = Bench::fresh(&Drawer::default());
+            b.desk.studio.now = 5000 + i * 37;
+            b.keys("\n");
+            b.desk.studio.song.clone()
+        })
+        .collect();
+    for (i, a) in songs.iter().enumerate() {
+        assert!(songs[..i].iter().all(|b| a != b));
+    }
+}
+
 /// When a tick says that nothing new is to be seen, the picture is the same.
 #[test]
 fn a_tick_draws_what_moved() {
@@ -188,7 +381,7 @@ fn a_tick_draws_what_moved() {
     let (mut spared, mut all) = (0, 0);
     for round in 0..60 {
         let mut d = Dice(round);
-        let mut b = Bench::new(&Drawer::default());
+        let mut b = Bench::fresh(&Drawer::default());
         for _ in 0..150 {
             b.key(random_key(&mut d));
             if !b.desk.studio.playing() && d.up_to(3) > 0 {
@@ -627,7 +820,7 @@ fn old_saves_open() {
         assert_ne!(s.song, given);
         // Everything but the few things that were changed is as it was given.
         assert_eq!(s.song.head.patches[6], given.head.patches[6], "{version}");
-        if version.starts_with("0.1") || version.starts_with("0.2") {
+        if version.starts_with("0.1.") || version.starts_with("0.2.") {
             assert_eq!(s.song.head.patches[7], given.head.patches[7], "{version}");
         } else {
             assert_eq!(s.song.tapes[0].as_ref().unwrap().name.as_str(), "Boots and cats", "{version}");
@@ -635,20 +828,20 @@ fn old_saves_open() {
         }
         // Takes came with 0.7.0.
         let take = s.song.show.as_ref().map(|t| t.moves.iter().map(|m| m.act).collect::<Vec<_>>());
-        let before = ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6"].iter().any(|v| version.starts_with(v));
+        let before = ["0.1.", "0.2.", "0.3.", "0.4.", "0.5.", "0.6."].iter().any(|v| version.starts_with(v));
         match take {
             None => assert!(before, "{version}"),
             Some(t) => assert!(!before && matches!(t[..], [Act::Mutes(1), Act::Trick(3), Act::Go(_)]), "{version}: {t:?}"),
         }
         // Sections came with 0.4.0. Before it a song has none.
-        let old = ["0.1", "0.2", "0.3"].iter().any(|v| version.starts_with(v));
+        let old = ["0.1.", "0.2.", "0.3."].iter().any(|v| version.starts_with(v));
         assert_eq!(s.song.head.section_name(0).is_empty(), old, "{version}");
         assert_eq!((s.song.head.push, s.song.head.low, s.song.head.high), (50, 50, 50), "{version}");
         assert_eq!((s.song.head.room, s.song.head.tape), (0, 0), "{version}");
         assert_eq!(s.song.patterns[3], given.patterns[3], "{version}");
         assert_eq!(Song::from_bytes(&s.song.to_bytes()).unwrap().head, s.song.head);
     }
-    assert!(versions >= 9);
+    assert!(versions >= 10);
 }
 
 /// Levels that somebody spoilt come out right again, and one key undoes it.

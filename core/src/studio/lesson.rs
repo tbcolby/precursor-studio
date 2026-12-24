@@ -17,7 +17,51 @@ pub const LESSON: [(&str, [&str; 2]); 9] = [
     ("That is a song, and you made it", ["It is in Songs. F3, then c takes it away with you.", "? shows all the keys. Enter ends the lesson."]),
 ];
 
+/// At the very first start: what there is to press, until something else is pressed.
+pub const HELLO: [(&str, [&str; 2]); 3] = [
+    ("Welcome to Studio", ["Space plays this song. Letters play along.", "Enter makes up a new one, just for you."]),
+    ("This one is yours", ["Nobody has heard it before. b makes up another.", "If you like it, press 0 and play it to somebody."]),
+    ("You are on stage", ["m throws it into the echo, z is a drum fill, 1 to 8", "take one out and let it in. It's kept in Songs."]),
+];
+
 impl Studio {
+    /// True if the key was for the welcome alone.
+    pub(super) fn hello_key(&mut self, key: Key) -> bool {
+        match (self.hello, key) {
+            (Some(0), Key::Enter) => {
+                self.wish = Some(Wish::Hello);
+                return true;
+            }
+            (Some(0), Key::Char(' ' | 'a' | 's' | 'd' | 'f' | 'g' | 'h' | 'j' | 'k' | 'l' | 'q' | 'w' | 'e' | 'r' | 't' | 'y' | 'u' | 'i' | 'o' | 'p')) => {}
+            (Some(0), _) => self.hello = None,
+            _ => {}
+        }
+        false
+    }
+
+    /// The next page of the welcome, or its end: it never gets in the way.
+    pub(super) fn greet(&mut self) {
+        self.hello = match (self.hello, self.page) {
+            (Some(0), Page::Beat) => Some(0),
+            (Some(1), Page::Ideas) => Some(1),
+            (Some(1 | 2), Page::Stage) => Some(2),
+            _ => None,
+        };
+    }
+
+    /// A song nobody has heard, already playing.
+    pub fn say_hello(&mut self) {
+        self.ideas.dice = self.now;
+        self.page = Page::Ideas;
+        self.surprise_all();
+        self.tune_in();
+        self.say.clear();
+        // Whatever was playing has just been hushed.
+        self.look.playing = false;
+        self.start_stop();
+        self.hello = Some(1);
+    }
+
     /// An empty song with everything in reach.
     pub fn first_song() -> Song {
         let mut s = Song::blank("First beat");
@@ -44,6 +88,11 @@ impl Studio {
 
     /// Is this step done? Then on to the next.
     pub(super) fn watch_lesson(&mut self) {
+        // On stage it is the song that counts, not one bar of it.
+        let one_bar = self.page == Page::Stage && self.look.playing && !self.look.song && self.going.is_none();
+        if one_bar && (self.hello == Some(2) || self.lesson == Some(7)) {
+            self.orders.push(Order::Act(Act::Go(0)));
+        }
         let Some(at) = self.lesson else { return };
         let first = crate::ideas::first_bar(self.pattern);
         let hits = |t: usize| self.song.patterns[first..first + BARS].iter().map(|p| p.tracks[t].iter().filter(|s| s.on()).count()).max().unwrap_or(0);
@@ -58,10 +107,6 @@ impl Studio {
             7 => self.page == Page::Stage && self.look.playing && self.tricks[2..].contains(&true),
             _ => false,
         };
-        if at == 7 && self.page == Page::Stage && self.look.playing && !self.look.song && self.going.is_none() {
-            // Not one bar of it: the song.
-            self.orders.push(Order::Act(Act::Go(0)));
-        }
         if !done {
             return;
         }

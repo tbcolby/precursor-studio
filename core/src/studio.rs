@@ -28,7 +28,7 @@ mod stage;
 mod ideas;
 pub use ideas::{Ask, Ideas};
 mod lesson;
-pub use lesson::LESSON;
+pub use lesson::{HELLO, LESSON};
 mod tools;
 pub use tools::{nearest, Metro, Other, Tools, BETWEEN, PACE, PACES, SILENT, STRINGS};
 
@@ -99,6 +99,8 @@ pub enum Wish {
     /// Open one of those that come with it.
     Given(usize),
     New,
+    /// The very first song of one's own, made up on the spot.
+    Hello,
     /// An empty song, and the lesson about it.
     Lesson,
     /// Open the person's own song, by its place on the shelf.
@@ -285,6 +287,8 @@ pub struct Studio {
     pub other: Option<Other>,
     /// How far the lesson is.
     pub lesson: Option<usize>,
+    /// What a new owner is told, at the very first start.
+    pub hello: Option<usize>,
     /// Milliseconds, from whoever has a clock. Only the differences matter.
     pub now: u32,
     /// Said once, until the next key.
@@ -400,6 +404,7 @@ impl Studio {
             tools: Tools::new(),
             other: None,
             lesson: None,
+            hello: None,
             now: 0,
             say: String::new(),
             orders: alloc::vec![Order::Volume(90)],
@@ -480,7 +485,7 @@ impl Studio {
         self.settle();
         self.orders.extend([Order::Hush, Order::Mutes(0), Order::Sync]);
         self.page = Page::Beat;
-        (self.away, self.lesson) = (None, None);
+        (self.away, self.lesson, self.hello) = (None, None, None);
     }
 
     pub fn take_wish(&mut self) -> Option<Wish> { self.wish.take() }
@@ -903,6 +908,7 @@ impl Studio {
             // Back to one pattern, round and round.
             self.orders.push(Order::Queue(self.pattern));
         }
+        self.greet();
         self.tune_in();
         action
     }
@@ -938,7 +944,7 @@ impl Studio {
             }
             return Action::Stay;
         }
-        if self.lesson_key(key) {
+        if self.lesson_key(key) || self.hello_key(key) {
             return Action::Stay;
         }
         if self.page == Page::Help {

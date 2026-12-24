@@ -32,7 +32,7 @@ pub struct Ideas {
     wrote: [Line; BARS],
     of: (usize, usize),
     /// How often it was asked to surprise.
-    dice: u32,
+    pub(super) dice: u32,
 }
 
 impl Ideas {
@@ -176,7 +176,7 @@ impl Studio {
         self.commit(None);
     }
 
-    fn surprise_all(&mut self) {
+    pub(super) fn surprise_all(&mut self) {
         let seed = self.seed();
         let first = first_bar(self.pattern);
         let feel = (seed >> 13) as usize % FEELS;

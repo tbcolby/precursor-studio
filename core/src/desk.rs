@@ -91,6 +91,10 @@ impl<S: Shelf> Desk<S> {
             }
         }
         d.studio.forget_former();
+        // Nothing kept, nothing opened: somebody new.
+        if d.shelf.keys().is_ok_and(|k| k.is_empty()) {
+            d.studio.hello = Some(0);
+        }
         d
     }
 
@@ -214,12 +218,25 @@ impl<S: Shelf> Desk<S> {
 
     pub fn on_key(&mut self, key: Key) -> Action {
         self.idle = 0;
+        let page = self.studio.page;
         let action = self.studio.on_key(key);
         if let Some(w) = self.studio.take_wish() {
             self.grant(w);
         }
         if self.studio.page != Page::Songs {
             self.finish_delete();
+        } else if page != Page::Songs {
+            // Whoever looks at the list wants to see the song there.
+            if self.studio.changed() && self.again == 0 {
+                self.save();
+            }
+            if page == Page::Song {
+                self.studio.pick = match self.place() {
+                    Place::Given(i) => i as usize,
+                    Place::New => SONGS.len(),
+                    Place::Own(k) => SONGS.len() + 1 + self.keys.iter().position(|key| *key == k).unwrap_or(0),
+                };
+            }
         }
         action
     }
@@ -268,6 +285,11 @@ impl<S: Shelf> Desk<S> {
             Wish::New => {
                 self.studio.open(Song::blank("New song"), Home::New);
                 self.studio.say = "Empty, with eight sounds. Enter puts one on a step.".into();
+                self.open = None;
+            }
+            Wish::Hello => {
+                self.studio.open(Song::blank("First song"), Home::New);
+                self.studio.say_hello();
                 self.open = None;
             }
             Wish::Lesson => {

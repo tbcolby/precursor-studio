@@ -236,6 +236,9 @@ pub struct Voice {
     above: &'static [u8],
     loud: i32,
     stopped: bool,
+    /// What makes the sound, and whether it or a knob changed under the note just now.
+    machine: Machine,
+    turned: bool,
     held: [(u8, u8); HELD],
     lfo: u32,
     /// The recording hasn't been found its place yet.
@@ -271,6 +274,8 @@ impl Voice {
             above: &[0],
             loud: 0,
             stopped: false,
+            machine: Machine::Drum,
+            turned: false,
             held: [FREE; HELD],
             lfo: 0,
             fresh: true,
@@ -413,7 +418,14 @@ impl Voice {
         out.fill(0);
         if self.stage != Stage::Off {
             let k = patch.with(&self.held);
+            let before = self.out;
+            self.turned = false;
             self.sound(patch.machine, &k, tape, t, out);
+            // A big turn may leave a step. It fades, like a sound that was cut off.
+            let step = before - out[0];
+            if self.turned && step.abs() > 300 + 2 * (out[1] - out[0]).abs() {
+                self.rest += step;
+            }
         }
         if self.rest != 0 {
             for x in out.iter_mut() {
@@ -432,7 +444,9 @@ impl Voice {
         if self.stopped {
             k[knob::RELEASE] = k[knob::RELEASE].min(68);
         }
-        if self.set.knobs != k || self.set.attack == 0 {
+        if self.set.knobs != k || self.set.attack == 0 || self.machine != machine {
+            self.turned = self.set.attack != 0;
+            self.machine = machine;
             self.set = Set::new(machine, k);
         }
         let set = self.set;
@@ -519,6 +533,9 @@ impl Voice {
                 Kind::Band => out.iter_mut().for_each(|x| *x = self.filter.run(*x, &f).1 * 2),
                 Kind::High => out.iter_mut().for_each(|x| *x = self.filter.run(*x, &f).2),
             }
+        } else {
+            // Ready to go on from here, should somebody turn it down now.
+            self.filter = Filter { a: 0, b: out[BLOCK - 1] << 4 };
         }
 
         // Loudness, a straight line across the block.
