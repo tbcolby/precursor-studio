@@ -16,6 +16,7 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 - **Mixer** (`9`): levels, echo, loudness meters, and for the whole mix loudness, low, high, a room, an old tape and volume, behind a limiter that looks ahead. One key listens to what you play and balances the tracks. A sound check shows how well the sound gets out.
 - **Stage** (`0`): play the song live. Eight performers hop when they play; send one to sleep, sweep the whole mix, take the drums out, stutter, throw everything into the echo, or let the drums roll into the next bar. Choose the scene that comes next, or stay in one. Notes from the letters go on top.
 - **Keep the take**: what you do on Stage is remembered. One key keeps it with the song, another plays it again, sample for sample.
+- **Take it away** (`c` on Song): the song as one or two square codes that any phone reads as text, and that any Studio turns back into the song. Or open a door: a web page for others on your network, with the song and the take as sound files, and a box to send a song in.
 - **Mark, copy, paste** (`B`, `C`, `V`): steps in a pattern, or parts and whole sections of a song.
 - **Undo** (`,`) and again (`.`) for every change to the open song, about 200 back, for silenced tracks, and back to the song that was open before. A deleted song comes back too, as long as you stay on the list.
 - **Seven songs**, written for this app: Night bus, Glass stairs, Tin robots, Low tide, Market day, Last train, Paper boats.
@@ -59,6 +60,7 @@ Status: builds against xous-core without warnings, clippy-clean, host tests pass
 | | `b`, `n` `m` | Next thing about the part, less, more |
 | | `B` | Mark parts; ← → stretch it. Twice: the whole section |
 | | `C` `V` | Copy and step behind it, paste before this part |
+| | `c` | Take the song away. There: ← → squares, Enter opens the door and shuts it |
 | Songs | Enter, Backspace | Open, delete one of your own (it asks). `,` brings it back |
 | Mixer | ← →, ↑ ↓, `n` `m`, Enter | Track or dial, level, echo, silent or not |
 | | `b` `v` `c` | Balance the tracks, only this one, sound check |
@@ -81,6 +83,8 @@ On a computer, by the tests and by `tools/cycles`:
 - **Processor**: 1,540 to 2,010 cycles a sample on average for the first six songs, 3,370 for Paper boats. Every sound at its most expensive, eight at once, with room and tape: 5,600 for organs, the worst. The device has 12,500. This is a RISC-V program run in a counting simulator with guessed costs for memory and multiplication; cache misses are not counted, so the real number will be higher. Starting takes about 0.3 seconds by the same count.
 - **Memory**: at most 280 KB, after 3,000 random keys and with the recordings full and the longest take there is.
 - **Recordings**: the pitch is found within 1 cent for steady tones from 75 to 820 Hz, and any recording plays any note within 1 cent.
+- **The sound file is the song**: the same samples as from the loudspeaker at full volume, once through and to the end, for every song and for a take.
+- **Square codes** are dot for dot those of another program, in all 21 sizes, and the Mac's own reader reads them off pictures of the screen. 3,000 damaged texts: every one refused, or not really damaged.
 - **In key**: 600 surprises for every track, in every key and scale, had no note outside it. Every note of a tune that falls on a half bar belongs to the chord.
 - **Nothing flashes**: every page of every song played for 25 seconds, and no piece of the screen 42 dots wide turned dark and light more than three times in a second.
 
@@ -109,7 +113,8 @@ On a computer, by the tests and by `tools/cycles`:
 - Recordings are kept in eight bits and at 8,000 samples a second: about like a telephone. More than an octave above where they were made they get rough.
 - The microphone has only been tried in the emulator, with a sound file in its place.
 - One note at a time on each track, except the last, which plays chords of up to four.
-- Songs can't leave the device yet, neither as a sound file nor as a song.
+- The door has been tried with real connections on a computer, not on the device's own wireless network: the emulator has none.
+- The page behind the door isn't encrypted. Recordings don't come along in a song's text.
 - The audio chip hands out what the microphone hears whenever it takes sound. Studio throws that away unless the page says it is recording.
 
 ## Building
@@ -141,6 +146,10 @@ core/src/show.rs      takes: what was done on stage, and when
 core/src/ideas.rs      chords that fit, even rhythms, surprises
 core/src/studio/ideas.rs  the page for them
 core/src/studio/stage.rs  playing live
+core/src/away.rs      songs as text, the sound file, the page behind the door
+core/src/pack.rs      making a song small, and writing it in letters
+core/src/qr.rs        square codes
+core/src/studio/away.rs  the page for them
 core/src/desk.rs      opening and saving songs
 core/src/screens.rs   every screen
 core/src/picture.rs   drawing, and what changed since the last picture
@@ -148,6 +157,7 @@ core/src/font.rs      letters, made by tools/font
 src/main.rs           GAM registration and message loop
 src/app.rs            glue: keys, storage, screen
 src/player.rs         the engine, shared with the sound thread
+src/door.rs           the thread that answers the network
 src/sound.rs          the thread that feeds the audio chip
 tools/cycles          counts cycles on a simulated RISC-V
 capture.py            Renode capture sequence (not yet run)

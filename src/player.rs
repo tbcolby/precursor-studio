@@ -31,11 +31,13 @@ pub struct Player {
     feed: Arc<Mutex<Feed>>,
     /// There is no loudspeaker to feed.
     silent: Arc<AtomicBool>,
+    /// Somebody else uses the engine: nothing is heard meanwhile.
+    lent: Arc<AtomicBool>,
 }
 
 impl Player {
     pub fn new(engine: Engine) -> Self {
-        Self { engine: Arc::new(Mutex::new(engine)), fed: Arc::default(), late: Arc::default(), feed: Arc::default(), silent: Arc::default() }
+        Self { engine: Arc::new(Mutex::new(engine)), fed: Arc::default(), late: Arc::default(), feed: Arc::default(), silent: Arc::default(), lent: Arc::default() }
     }
 
     /// The engine is only numbers: it is fine even if somebody panicked holding it.
@@ -46,11 +48,25 @@ impl Player {
     pub fn report(&self) -> Report { self.feed().report() }
 
     pub fn render(&self, out: &mut [i16]) {
-        self.engine().render(out);
+        // Asked while the engine is held, so that nobody else takes a sample.
+        let mut e = self.engine();
+        if self.lent() { out.fill(0) } else { e.render(out) }
+        drop(e);
         self.fed.fetch_add(1, SeqCst);
     }
 
     pub fn fed(&self) -> u32 { self.fed.load(SeqCst) }
+
+    /// Lend the engine to a sound file, or have it back.
+    pub fn lend(&self, on: bool) {
+        let _held = self.engine();
+        self.lent.store(on, SeqCst);
+    }
+
+    pub fn lent(&self) -> bool { self.lent.load(SeqCst) }
+
+    /// Nothing to hear, now or soon.
+    pub fn quiet(&self) -> bool { self.engine().quiet() || self.lent() }
 
     pub fn late(&self) -> usize { self.late.load(SeqCst) }
 

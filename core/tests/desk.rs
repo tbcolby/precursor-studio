@@ -178,7 +178,7 @@ fn random_keys() {
             assert!(Song::from_bytes(v).is_ok(), "{k}");
         }
     }
-    assert_eq!(seen.len(), 10, "{seen:?}");
+    assert_eq!(seen.len(), 11, "{seen:?}");
 }
 
 /// Back through everything, then forward through everything.
@@ -198,6 +198,7 @@ fn undo_goes_all_the_way() {
                 b.key(key);
             }
         }
+        b.desk.studio.shut_door();
         let last = b.desk.studio.song.clone();
         let mut n = 0;
         while !b.desk.studio.say.starts_with("Nothing left to undo.") {
@@ -425,7 +426,7 @@ fn nothing_flashes() {
     let mut worst = (0, String::new());
     let mut pages = BTreeMap::new();
     for (n, song) in SONGS.iter().enumerate() {
-        for page in ["", "0", "9", "\x03", "\x02", "\x01", "8\x01"] {
+        for page in ["", "0", "9", "\x03", "\x02", "\x01", "8\x01", "\x03c"] {
             let mut b = Bench::new(&Drawer::default());
             b.desk.studio.page = Page::Songs;
             b.desk.studio.pick = n;
@@ -610,7 +611,7 @@ fn old_saves_open() {
         assert_eq!(s.song.patterns[3], given.patterns[3], "{version}");
         assert_eq!(Song::from_bytes(&s.song.to_bytes()).unwrap().head, s.song.head);
     }
-    assert!(versions >= 7);
+    assert!(versions >= 8);
 }
 
 /// Levels that somebody spoilt come out right again, and one key undoes it.
@@ -828,4 +829,53 @@ fn room_for_six_seconds() {
     assert!(b.desk.studio.say.is_empty());
     b.keys("^^^^^^^>_______\n");
     assert!(b.desk.studio.song.tapes.iter().flatten().map(|t| t.len()).sum::<usize>() <= studio_core::tape::ROOM);
+}
+
+/// A song from elsewhere is opened and kept, and nothing that was there is lost.
+#[test]
+fn a_song_comes_in() {
+    let shelf = Drawer::default();
+    let mut b = Bench::new(&shelf);
+    // Something of one's own, not saved yet.
+    b.keys("\n");
+    let mine = b.desk.studio.song.patterns.clone();
+    let text = studio_core::away::to_text(&SONGS[3].song()).pieces.join("\n");
+    b.keys("\x03c\n");
+    assert!(b.desk.studio.door_wanted() && b.desk.busy());
+    b.desk.studio.door_is(Ok("HTTP://127.0.0.1:7891/AAAAAAA".into()));
+    // While it is open the other keys do nothing.
+    b.keys("a5 ,!0");
+    assert!(b.desk.studio.door_wanted() && b.desk.studio.page == Page::Away);
+    b.desk.receive_text(text.as_bytes()).unwrap();
+    b.wait(1);
+    let s = &b.desk.studio;
+    assert_eq!((s.page, s.home, s.song.head.name.as_str()), (Page::Beat, Home::Own, "Low tide"));
+    assert!(s.song == SONGS[3].song() && !s.door_wanted());
+    assert_eq!(shelf.songs(), 2);
+    // Undo leads back to what was open.
+    b.keys(",");
+    assert!(b.desk.studio.song.patterns == mine);
+    // Once more: it gets a name of its own.
+    b.desk.receive_text(text.as_bytes()).unwrap();
+    assert_eq!(b.desk.studio.song.head.name.as_str(), "Low tide 2");
+    // What is no song changes nothing.
+    let before = b.desk.studio.song.clone();
+    assert!(b.desk.receive_text(b"hello").unwrap_err().contains("no song"));
+    assert!(b.desk.studio.song == before);
+    // A full shelf, and one that refuses.
+    for _ in shelf.songs()..MOST {
+        b.desk.receive_text(text.as_bytes()).unwrap();
+    }
+    assert!(b.desk.receive_text(text.as_bytes()).unwrap_err().contains("24"));
+    assert_eq!(shelf.songs(), MOST);
+    // The door shuts by key and says so.
+    b.keys("\x03c\n\n");
+    assert!(!b.desk.studio.door_wanted() && b.desk.studio.say.contains("shut"));
+    // On the list, c means the song that is open, and says so if another is picked.
+    b.keys("\x04\x03\x03");
+    b.desk.studio.pick = 1;
+    b.keys("c");
+    assert!(b.desk.studio.page == Page::Songs && b.desk.studio.say.contains("Enter"));
+    b.keys("\n\x03\x03c");
+    assert!(b.desk.studio.page == Page::Away);
 }

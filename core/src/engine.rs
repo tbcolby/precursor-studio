@@ -360,6 +360,33 @@ impl Engine {
         self.hall.clear(self.song.head.room);
     }
 
+    /// Hush, at once and altogether: the next sound begins from nothing.
+    pub fn clear(&mut self) {
+        self.hush();
+        self.voices.iter_mut().for_each(Voice::silence);
+        (self.last, self.tail, self.quiet, self.take) = (0, 0, u32::MAX / 2, None);
+    }
+
+    /// Samples until the song, or its take, has gone through once.
+    pub fn length_of(&self, take: bool) -> usize {
+        const BY: u64 = (BLOCK as u64) << 8;
+        let bar: u64 = (0..STEPS as u8).map(|s| self.step_length(s) as u64).sum();
+        let blocks = match self.song.show.as_ref().filter(|_| take) {
+            None => (bar * self.song.bars() as u64).div_ceil(BY),
+            Some(s) => {
+                let (bars, steps) = (s.end.step as u64 / STEPS as u64, s.end.step % STEPS as u16);
+                let into: u64 = (0..steps as u8).map(|s| self.step_length(s) as u64).sum();
+                (bar * bars + into).div_ceil(BY) + s.end.into as u64
+            }
+        };
+        blocks as usize * BLOCK
+    }
+
+    /// What the ear sets, apart from the song: the volume, and who is silent.
+    pub(crate) fn ear(&self) -> (i32, u8) { (self.volume, self.mutes) }
+
+    pub(crate) fn set_ear(&mut self, ear: (i32, u8)) { (self.volume, self.mutes) = ear; }
+
     pub fn playing(&self) -> bool { self.playing }
 
     /// While a pattern goes round: change to this one at the end.

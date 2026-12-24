@@ -20,6 +20,8 @@ use crate::tape::{self, Take, Tape};
 use crate::tapes;
 
 mod arrange;
+mod away;
+pub use away::{Away, Door};
 use arrange::Clip;
 pub use arrange::{Block, ASKS};
 mod stage;
@@ -46,6 +48,8 @@ pub enum Page {
     Stage,
     /// How the sound gets out.
     Check,
+    /// How a song gets out, and others in.
+    Away,
     Help,
 }
 
@@ -82,7 +86,7 @@ enum Order {
 /// For whoever keeps the songs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wish {
-    /// Open one of the six.
+    /// Open one of those that come with it.
     Given(usize),
     New,
     /// Open the person's own song, by its place on the shelf.
@@ -97,7 +101,7 @@ pub enum Wish {
 /// Where the open song comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Home {
-    /// One of the six that come with it. The first change makes it a new song.
+    /// One of those that come with it. The first change makes it a new song.
     Given(u8),
     New,
     Own,
@@ -262,6 +266,8 @@ pub struct Studio {
     /// The second page of the help.
     pub help_more: bool,
     pub ideas: Ideas,
+    /// There while its page is open.
+    pub away: Option<alloc::boxed::Box<Away>>,
     /// Said once, until the next key.
     pub say: String,
     orders: Vec<Order>,
@@ -371,6 +377,7 @@ impl Studio {
             help_from: Page::Beat,
             help_more: false,
             ideas: Ideas::new(),
+            away: None,
             say: String::new(),
             orders: alloc::vec![Order::Volume(90)],
             wish: None,
@@ -449,6 +456,7 @@ impl Studio {
         self.settle();
         self.orders.extend([Order::Hush, Order::Mutes(0), Order::Sync]);
         self.page = Page::Beat;
+        self.away = None;
     }
 
     pub fn take_wish(&mut self) -> Option<Wish> { self.wish.take() }
@@ -803,7 +811,7 @@ impl Studio {
         if track < DRUMS {
             self.track = track;
         }
-        if !self.write || matches!(self.page, Page::Stage | Page::Songs) {
+        if !self.write || matches!(self.page, Page::Stage | Page::Songs | Page::Away) {
             return;
         }
         if self.look.playing {
@@ -841,6 +849,9 @@ impl Studio {
         if self.page != page || self.page == Page::Beat && self.pattern != pattern {
             self.mark = None;
         }
+        if self.page != Page::Away && self.page != Page::Help {
+            self.away = None;
+        }
         if page == Page::Ideas && self.page != page && self.look.playing && !self.look.song {
             // Back to one pattern, round and round.
             self.orders.push(Order::Queue(self.pattern));
@@ -871,6 +882,12 @@ impl Studio {
                     self.say = "Nothing recorded.".into();
                 }
                 _ => {}
+            }
+            return Action::Stay;
+        }
+        if self.door_wanted() {
+            if matches!(key, Key::Enter | Key::Backspace | Key::F(_)) {
+                self.shut_door();
             }
             return Action::Stay;
         }
@@ -925,6 +942,8 @@ impl Studio {
                 self.fader = self.track;
                 self.page = if self.page == Page::Mixer { Page::Beat } else { Page::Mixer };
             }
+            Key::Char('c') if self.page == Page::Songs && !self.picked_is_open() => self.say = "Enter opens that one. Then c takes it away.".into(),
+            Key::Char('c') if matches!(self.page, Page::Song | Page::Songs) => self.take_away(),
             Key::Char('0') => self.page = if self.page == Page::Stage { Page::Beat } else { Page::Stage },
             Key::Char(c @ '1'..='8') => {
                 let t = c as usize - '1' as usize;
@@ -936,6 +955,11 @@ impl Studio {
             }
             Key::Char('!') => self.mute(self.track),
             Key::Char(',') if self.page == Page::Songs && self.gone => self.wish = Some(Wish::Restore),
+            // What is on the page is the song as it was when it opened.
+            Key::Char(c @ (',' | '.')) if self.page == Page::Away => {
+                self.page = Page::Song;
+                self.travel(c == ',');
+            }
             Key::Char(',') => self.travel(true),
             Key::Char('.') => self.travel(false),
             Key::Char(c @ ('z' | 'x' | 'Z' | 'X')) if self.page != Page::Stage => {
@@ -954,6 +978,7 @@ impl Studio {
                 Page::Songs => self.songs_key(key),
                 Page::Mixer => self.mixer_key(key),
                 Page::Stage => self.stage_key(key),
+                Page::Away => self.away_key(key),
                 Page::Help | Page::Check => {}
             },
         }
@@ -967,7 +992,7 @@ impl Studio {
             Order::Play(match self.page {
                 Page::Song if self.setting.is_none() => From::Row(self.row as u8),
                 Page::Stage => From::Row(self.start),
-                Page::Song | Page::Songs => From::Row(0),
+                Page::Song | Page::Songs | Page::Away => From::Row(0),
                 Page::Ideas if self.goes_round() => From::Pattern(crate::ideas::first_bar(self.pattern) as u8),
                 _ => From::Pattern(self.pattern),
             })
@@ -1520,8 +1545,17 @@ impl Studio {
         }
     }
 
-    /// Lines on the songs page: the six, "New song", then the person's own.
+    /// Lines on the songs page: those that come with it, "New song", then the person's own.
     pub fn picks(&self) -> usize { SONGS.len() + 1 + self.shelf.len() }
+
+    /// The song under the cursor is the one that plays.
+    fn picked_is_open(&self) -> bool {
+        match self.pick.checked_sub(SONGS.len()) {
+            None => self.home == Home::Given(self.pick as u8),
+            Some(0) => self.home == Home::New,
+            Some(k) => self.home == Home::Own && self.shelf.get(k - 1) == Some(&self.song.head.name),
+        }
+    }
 
     fn songs_key(&mut self, key: Key) {
         let n = self.picks();

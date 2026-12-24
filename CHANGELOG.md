@@ -1,5 +1,14 @@
 # Changes
 
+## 0.8.0: Take it away
+
+- **A song as square codes.** `c` on the Song page. Most songs fit into one or two. Point a phone's camera at them: it reads a text that you can send to anybody, and any Studio makes the same song of it again.
+- **A sound file for your computer.** On that page, Enter opens a door: a small web page that this Precursor shows to phones and computers on the same network. A square code leads there. Take the song as a .wav file, or your take from Stage, or the text. The Precursor plays the song into the file while you wait, faster than you could listen to it.
+- **Songs come in the same way**: paste a text into that page and the song opens on the Precursor, saved, with nothing of yours touched.
+- The door is only open while you see it. Its address has a word in it that is new every time, and whoever doesn't know it gets nothing. It isn't encrypted: others on the same network could read along.
+- A text that lost or gained a letter on its way is refused, and Studio says which square is missing.
+- Recordings are too big for text. They are in the sound file.
+
 ## 0.7.0: Perform
 
 - **Play the arrangement live, and keep the take.** Everything you do on Stage is remembered, to within two milliseconds: who you silence, the tricks, the sweep, the scenes, and the notes you play on top. Stop, press `c`, and it stays with the song. `x` plays it again exactly: the same samples, not nearly the same.

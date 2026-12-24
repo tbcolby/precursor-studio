@@ -1,4 +1,4 @@
-//! Write the six songs as sound files, to look at or listen to on a computer:
+//! Write the songs that come with it as sound files, to look at or listen to on a computer:
 //! `cargo run --release --example wav -- FOLDER`, and with `stems` after it
 //! every track by itself as well.
 use std::io::Write;

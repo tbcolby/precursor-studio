@@ -40,7 +40,7 @@ fn feed(sid: xous::SID, cid: xous::CID, player: &Player) {
         match FromPrimitive::from_usize(msg.body.id()) {
             Some(Op::Wake) => {
                 rest = false;
-                if running || player.silent() || player.engine().quiet() {
+                if running || player.silent() || player.quiet() {
                     continue;
                 }
                 if !set_up {
@@ -61,7 +61,7 @@ fn feed(sid: xous::SID, cid: xous::CID, player: &Player) {
                 fill(&mut codec, &mut ring, player, &tt);
             }
             Some(Op::Room) if running => {
-                if player.engine().quiet() {
+                if player.quiet() {
                     codec.abort().ok();
                     running = false;
                     player.set_late(0);

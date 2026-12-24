@@ -4,6 +4,7 @@
 //! This crate registers with GAM, routes messages, feeds the codec and stores songs.
 
 mod app;
+mod door;
 mod player;
 mod sound;
 

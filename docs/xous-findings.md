@@ -29,7 +29,7 @@ The pointer is called volatile, the write is not. All 512 writes go to one addre
 
 **What it does:** the chip should start with 512 samples in hand, 64 ms. It starts with one. From then on the queue holds only what the last interrupt brought, and if an interrupt comes one sample late there is nothing to play. In runs of 30 to 40 seconds, compared sample for sample with what Studio had worked out, 0 to 2 single zero samples were put in between. That the empty start is the reason is what I think, not what I proved: I have not tried it with the change below.
 
-**What I would try:** `write_volatile` in that loop.
+**What I would try (not tried):** `write_volatile` in that loop.
 
 ## 2. The kernel stops when the codec can't keep up
 
@@ -47,6 +47,6 @@ PID 17 is the codec service.
 
 **What I know:** `pc 0xffd0f3f4` is the store in the kernel's `memset`. So the kernel was clearing memory at 0x60001000 for the codec process, and that page couldn't be written. 0x60001000 doesn't look like the kernel's stack, so I don't believe the guess in the message.
 
-**What I think, without proof:** the audio interrupt handler does a lot for an interrupt: it copies 256 samples both ways, keeps a buffer of 1 KB on its stack and sends a message. When it takes most of the time there is, it may come in the middle of the codec's own request for memory. I have not looked further.
+**The cause is a guess, nothing here proves it:** the audio interrupt handler does a lot for an interrupt: it copies 256 samples both ways, keeps a buffer of 1 KB on its stack and sends a message. When it takes most of the time there is, it may come in the middle of the codec's own request for memory. I have not looked further.
 
 **Does it matter?** Only if something makes the device miss its sound for many seconds. Studio needs about a third of the processor in the same emulator, by its own count.

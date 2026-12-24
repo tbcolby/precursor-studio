@@ -4,11 +4,13 @@ use precursor_appkit::keys::Key;
 use precursor_appkit::pump::Pump;
 use precursor_appkit::screen::Screen;
 use precursor_appkit::store::Store;
+use studio_core::away::News;
 use studio_core::desk::{Desk, Refused, Shelf, TICK_MS};
 use studio_core::engine::Engine;
 use studio_core::picture::Picture;
 use studio_core::studio::Action;
 
+use crate::door::Door;
 use crate::player::{Player, Sound};
 
 /// PDDB dictionary: `song.00` and on, and `open`.
@@ -51,6 +53,8 @@ pub struct App {
     player: Player,
     sound: Option<Sound>,
     pump: Option<Pump>,
+    /// Open while others on the network may fetch and bring songs.
+    door: Option<Door>,
     /// The next picture, and what is on the glass.
     next: Picture,
     shown: Picture,
@@ -66,7 +70,7 @@ impl App {
         let desk = Desk::new(Songs(store));
         let player = Player::new(Engine::new(&desk.studio.song));
         let (next, shown) = (Picture::new(w, h), Picture::new(w, h));
-        let mut app = Self { screen, desk, player, sound: None, pump: None, next, shown, fed: 0, unfed: 0 };
+        let mut app = Self { screen, desk, player, sound: None, pump: None, door: None, next, shown, fed: 0, unfed: 0 };
         app.invalidate();
         app.draw();
         app
@@ -96,7 +100,9 @@ impl App {
     /// Give the engine its orders, look at it, and see that sound and ticks run if needed.
     fn follow(&mut self) {
         let late = self.player.late();
-        let quiet = {
+        self.see_to_the_door();
+        // While a sound file is made the engine isn't ours.
+        let quiet = self.player.lent() || {
             let e = &mut self.player.engine();
             self.desk.studio.conduct(e);
             self.desk.studio.watch(e, late);
@@ -114,10 +120,46 @@ impl App {
         }
     }
 
+    /// Open or shut the door as the screen says, and hear what goes on there.
+    fn see_to_the_door(&mut self) {
+        let wanted = self.desk.studio.door_wanted();
+        if !wanted {
+            self.door = None;
+        } else if self.door.is_none() {
+            // The engine's song may have to stop for a file: it gets its own copy.
+            let opened = Door::open(self.desk.studio.song.clone(), self.player.clone());
+            let (door, at) = match opened {
+                Ok((d, at)) => (Some(d), Ok(at)),
+                Err(e) => (None, Err(e)),
+            };
+            self.door = door;
+            self.desk.studio.door_is(at);
+        }
+        while let Some(n) = self.door.as_ref().and_then(Door::news) {
+            match n {
+                News::Came(song) => {
+                    self.door = None;
+                    self.desk.studio.shut_door();
+                    if let Err(e) = self.desk.receive(*song) {
+                        self.desk.studio.say = e;
+                    }
+                }
+                n => self.desk.studio.door_news(&n),
+            }
+        }
+    }
+
+    /// A song as text, from whoever has one. Err: why it isn't one.
+    pub fn give(&mut self, text: &[u8]) -> Result<(), String> {
+        let r = self.desk.receive_text(text);
+        self.follow();
+        r
+    }
+
     /// Every [`TICK_MS`] while [`playing`](Self::playing). True if there is something new to draw.
     pub fn tick(&mut self) -> bool {
         let fed = self.player.fed();
-        let quiet = self.player.engine().quiet();
+        let quiet = self.player.quiet();
         // Only count while there is something to take.
         self.unfed = if fed == self.fed && !quiet { self.unfed + 1 } else { 0 };
         self.fed = fed;
@@ -127,15 +169,17 @@ impl App {
             self.fed = self.player.fed();
         }
         let late = self.player.late();
-        let moved = self.desk.tick(&mut self.player.engine(), late);
+        let moved = if self.player.lent() { true } else { self.desk.tick(&mut self.player.engine(), late) };
         // The engine is free again: the sound goes on while the flash is written.
         let said = self.desk.save_if_due();
         self.follow();
-        moved || said
+        moved || said || self.door.is_some()
     }
 
     /// The app is left: let the sound ring out, and save.
     pub fn on_background(&mut self) {
+        self.desk.studio.shut_door();
+        self.door = None;
         self.desk.studio.end_check();
         self.desk.studio.forget_making();
         self.desk.studio.conduct(&mut self.player.engine());

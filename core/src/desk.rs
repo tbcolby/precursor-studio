@@ -285,6 +285,29 @@ impl<S: Shelf> Desk<S> {
         self.former = Some(left);
     }
 
+    /// A song came from elsewhere: open it, and keep it as one's own.
+    pub fn receive(&mut self, song: Song) -> Result<(), String> {
+        self.finish_delete();
+        if self.keys.len() >= MOST {
+            return Err("No room for it: 24 songs is the most. Delete one.".into());
+        }
+        if self.studio.changed() && !self.save() {
+            return Err(self.studio.say.clone());
+        }
+        let left = self.place();
+        self.studio.open(song, Home::New);
+        self.studio.edits = 1;
+        self.open = None;
+        self.former = Some(left);
+        if self.save() {
+            self.studio.say = format!("Here is {}. It is in Songs now.", self.studio.song.head.name.as_str());
+        }
+        Ok(())
+    }
+
+    /// The same, from a text.
+    pub fn receive_text(&mut self, text: &[u8]) -> Result<(), String> { self.receive(crate::away::from_text(&String::from_utf8_lossy(text))?) }
+
     /// Losing this is no great harm, so nobody needs to hear of it.
     fn remember(&mut self, key: &str) { self.shelf.write(OPEN, key.as_bytes()).ok(); }
 
@@ -414,7 +437,7 @@ impl<S: Shelf> Desk<S> {
     }
 
     /// Whether ticks are needed: something sounds or moves, or waits to be saved.
-    pub fn busy(&self) -> bool { self.studio.sounding || self.studio.struck.is_some() || self.unsaved() }
+    pub fn busy(&self) -> bool { self.studio.sounding || self.studio.struck.is_some() || self.studio.door_wanted() || self.unsaved() }
 
     fn unsaved(&self) -> bool { self.studio.changed() || self.volume != self.studio.volume }
 }

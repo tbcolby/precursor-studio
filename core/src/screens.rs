@@ -12,6 +12,7 @@ use crate::math::{sin30, SHAPES};
 use crate::picture::{area, Area, Face, Ink, Picture};
 use crate::song::*;
 use crate::songs::SONGS;
+use crate::qr::Qr;
 use crate::studio::*;
 use crate::voice::{kind, ratio, Kind, VOWEL_NAMES};
 
@@ -37,6 +38,7 @@ pub fn draw(s: &Studio, p: &mut Picture) {
         Page::Mixer => mixer(s, p),
         Page::Stage => stage(s, p),
         Page::Check => check(s, p),
+        Page::Away => away(s, p),
         Page::Help => return help(s, p),
     }
     header(s, p);
@@ -139,10 +141,12 @@ fn footer(s: &Studio, p: &mut Picture) {
         Page::Song if s.stretch().is_some() => "C: copy   n m: change   Backspace: remove   B: let go",
         Page::Song if s.row >= s.song.head.row_count as usize => "Enter: one more part   V: paste   F3: more songs",
         Page::Song if s.top => "Enter: open it   b: next thing   n m: change   B: mark",
-        Page::Song => "Enter: on or off   n m: change   B: mark   F3: songs",
-        Page::Songs => "Enter: open   Backspace: delete your own",
+        Page::Song => "Enter: on or off   n m: change   F3: songs   c: take away",
+        Page::Songs => "Enter: open   c: take away   Backspace: delete your own",
         Page::Mixer if s.fader >= TRACKS => "↑↓ turn   b: balance   c: sound check",
         Page::Mixer => "↑↓ level   n m: echo   v: only this   b: balance",
+        Page::Away if s.door_wanted() => "Enter: shut the door",
+        Page::Away => "←→ squares   Enter: open the door   F3: back",
         Page::Check => "Any F key: back to the mixer",
         _ => "1-8: silence one   ←→ scene   ↑↓ sweep   ?: all keys",
     };
@@ -1059,6 +1063,60 @@ fn check(s: &Studio, p: &mut Picture) {
     p.text(14, y + 10, Bold, Dark, if good { "All is well." } else { "It ran short, and keeps more ready now." });
 }
 
+// ---- Take away ----
+
+/// A square code with the light around it that readers want. Returns where it ends.
+fn square(p: &mut Picture, q: &Qr, top: i32, room: i32) -> i32 {
+    let w = p.size().0;
+    let dot = (room / (q.wide as i32 + 8)).max(1);
+    let (x0, y0) = ((w - q.wide as i32 * dot) / 2, top + 4 * dot);
+    for y in 0..q.wide {
+        for x in (0..q.wide).filter(|x| q.dark(*x, y)) {
+            p.fill(area(x0 + x as i32 * dot, y0 + y as i32 * dot, dot, dot), Dark);
+        }
+    }
+    y0 + (q.wide as i32 + 4) * dot
+}
+
+fn away(s: &Studio, p: &mut Picture) {
+    let w = p.size().0;
+    let Some(a) = &s.away else { return };
+    if let Door::Open { address, code, done, part } = &a.door {
+        p.text(14, HEAD + 14, Big, Dark, "The door is open");
+        p.text(14, HEAD + 42, Small, Dark, "On a phone or computer on the same network, open:");
+        p.middle(w / 2, HEAD + 60, Bold, Dark, &address.replacen("HTTP", "http", 1));
+        let y = square(p, code, HEAD + 72, 270) + 2;
+        p.text(14, y, Small, Dark, "There: this song as a sound file or as text, and a box");
+        p.text(14, y + 13, Small, Dark, "to send a song here. Whoever has the address can come in.");
+        p.text(14, y + 34, Bold, Dark, done);
+        if let Some(n) = part {
+            let bar = area(14, y + 50, w - 28, 12);
+            p.frame(bar, 1, Dark);
+            p.fill(area(bar.x0 + 2, bar.y0 + 2, (bar.x1 - bar.x0 - 4) * *n as i32 / 100, 8), Dark);
+        }
+        return;
+    }
+    let n = a.text.pieces.len();
+    let Some(code) = &a.code else { return };
+    let y = square(p, code, HEAD, w);
+    let title = if n == 1 { "The whole song in one square".into() } else { format!("Square {} of {n}", a.at + 1) };
+    p.text(14, y, Bold, Dark, &title);
+    for i in 0..n.min(14) {
+        let dot = area(w - 14 - (n.min(14) - i) as i32 * 12, y, 8, 8);
+        if i == a.at { p.fill(dot, Dark) } else { p.frame(dot, 1, Dark) }
+    }
+    let left = match (a.text.no_tapes, a.text.no_take) {
+        (true, true) => "Its recordings and its take stay here: they are too big.",
+        (true, false) => "Its recordings stay here: they are too big.",
+        (false, true) => "Its take stays here: it is too big.",
+        _ => "Any Studio makes the song of that text again.",
+    };
+    p.text(14, y + 17, Small, Dark, "Read with a phone's camera it is text you can pass on.");
+    p.text(14, y + 30, Small, Dark, left);
+    p.text(14, y + 53, Bold, Dark, "Sound file, or a song coming in?");
+    p.text(14, y + 70, Small, Dark, "Enter opens a door to other machines on your network.");
+}
+
 // ---- Stage ----
 
 /// How far a dancer is off the ground, moments after a hit.
@@ -1507,6 +1565,7 @@ fn help(s: &Studio, p: &mut Picture) {
         ("Enter", "Track in or out. On top: open it"),
         ("b", "Next thing about a part"),
         ("B C V", "Mark, copy, paste parts"),
+        ("c", "Take away: squares, text, sound file"),
         ("", "Sound"),
         ("←→ ↑↓", "Choose a knob, turn it"),
         ("n m", "Turn it by one"),

@@ -37,6 +37,10 @@ fn main() {
         ("idea_chord", "\x03\x03_______\n\x018afg ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"),
         ("idea_band", "\x03\x03_______\n\x018b ~~~~~~~~~~~~~~~~~~"),
         ("idea_arp", "\x03\x03_______\n\x01b7_____>>>> ~~~~~~~~~~~~~~~~~~"),
+        ("away1", "\x03c>"),
+        ("away2", "\x03\x03___\n\x03c"),
+        ("door1", "\x03c\n"),
+        ("door2", "\x03c\n~"),
         ("help1", "?"),
         ("stage_idle", "0>"),
         ("stage_live", "0 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~>>vz1~~~~~~~~"),
@@ -110,6 +114,12 @@ fn main() {
             }
             s.conduct(&mut e);
             s.watch(&mut e, 0);
+            if s.away.as_ref().is_some_and(|a| a.door == studio_core::studio::Door::Wanted) {
+                s.door_is(Ok(studio_core::away::address([192, 168, 1, 20], "K7QM2XA")));
+                if keys.ends_with('~') {
+                    s.door_news(&studio_core::away::News::Sent(43));
+                }
+            }
         }
         screens::draw(&s, &mut p);
         let mut out = format!("P1\n{} {}\n", SIZE.0, SIZE.1);
