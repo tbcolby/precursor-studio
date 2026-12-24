@@ -421,9 +421,11 @@ impl<S: Shelf> Desk<S> {
         self.idle = self.idle.saturating_add(1);
         self.again = self.again.saturating_sub(1);
         let moving = self.studio.sounding || self.studio.struck.is_some();
+        let before = self.studio.glance();
         self.studio.conduct(e);
         self.studio.watch(e, late);
-        moving
+        // Drawing is most of the work while music plays.
+        moving && (before.is_none() || before != self.studio.glance())
     }
 
     /// Save if it is time to. Apart from [`tick`](Self::tick), so that nobody holds

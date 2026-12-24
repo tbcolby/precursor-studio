@@ -181,6 +181,36 @@ fn random_keys() {
     assert_eq!(seen.len(), 13, "{seen:?}");
 }
 
+/// When a tick says that nothing new is to be seen, the picture is the same.
+#[test]
+fn a_tick_draws_what_moved() {
+    let (mut p, mut last) = (canvas(), canvas());
+    let (mut spared, mut all) = (0, 0);
+    for round in 0..60 {
+        let mut d = Dice(round);
+        let mut b = Bench::new(&Drawer::default());
+        for _ in 0..150 {
+            b.key(random_key(&mut d));
+            if !b.desk.studio.playing() && d.up_to(3) > 0 {
+                b.key(Key::Char(' '));
+            }
+            screens::draw(&b.desk.studio, &mut last);
+            for _ in 0..d.up_to(12) {
+                b.engine.render(&mut [0; 496]);
+                let new = b.desk.tick(&mut b.engine, 0) | b.desk.save_if_due();
+                screens::draw(&b.desk.studio, &mut p);
+                all += 1;
+                if !new {
+                    spared += 1;
+                    assert!(p == last, "round {round}: something moved on {:?}", b.desk.studio.page);
+                }
+                std::mem::swap(&mut p, &mut last);
+            }
+        }
+    }
+    println!("{spared} of {all} drawings spared");
+}
+
 /// Back through everything, then forward through everything.
 #[test]
 fn undo_goes_all_the_way() {

@@ -85,7 +85,36 @@ impl Picture {
         (0..self.w).contains(&x) && (0..self.h).contains(&y) && self.bits[y as usize * self.stride + x as usize / 32] >> (x % 32) & 1 == 1
     }
 
-    pub fn dot(&mut self, x: i32, y: i32, ink: Ink) { self.fill(area(x, y, 1, 1), ink); }
+    pub fn dot(&mut self, x: i32, y: i32, ink: Ink) { self.bits_at(x, y, 1, ink); }
+
+    /// Up to 32 dots of a row at once: the lowest bit is the one at `x`.
+    fn bits_at(&mut self, x: i32, y: i32, bits: u32, ink: Ink) {
+        if !(0..self.h).contains(&y) || x <= -32 || x >= self.w {
+            return;
+        }
+        let bits = bits & match ink {
+            Ink::Mist if y % 2 == 1 => 0,
+            Ink::Mist => (0x1111_1111u32 << (y & 2)).rotate_right(x as u32 & 31),
+            Ink::Grey => (0x5555_5555u32 << (y & 1)).rotate_right(x as u32 & 31),
+            _ => !0,
+        };
+        // Two words may share it. Nothing goes past the right edge.
+        let (word, by) = (x.div_euclid(32), x.rem_euclid(32) as u32);
+        let row = y as usize * self.stride;
+        for (i, part) in [(word, bits << by), (word + 1, if by == 0 { 0 } else { bits >> (32 - by) })] {
+            let room = self.w - i * 32;
+            if part == 0 || i < 0 || room <= 0 {
+                continue;
+            }
+            let part = if room < 32 { part & ((1 << room) - 1) } else { part };
+            let w = &mut self.bits[row + i as usize];
+            match ink {
+                Ink::Light => *w &= !part,
+                Ink::Flip => *w ^= part,
+                _ => *w |= part,
+            }
+        }
+    }
 
     pub fn fill(&mut self, a: Area, ink: Ink) {
         let (x0, x1) = (a.x0.max(0), a.x1.min(self.w));
@@ -177,9 +206,15 @@ impl Picture {
             let (w, rows) = glyph(c);
             for (dy, row) in rows.iter().enumerate() {
                 let bits = if face == Face::Bold { *row as u32 | (*row as u32) << 1 } else { *row as u32 };
-                for dx in (0..9).filter(|d| bits >> d & 1 == 1) {
-                    self.fill(area(x + dx * k, y + dy as i32 * k, k, k), ink);
+                if bits == 0 {
+                    continue;
                 }
+                // Larger letters are the same dots, each of them k wide and k high.
+                let wide = match k {
+                    1 => bits,
+                    _ => (0..9).filter(|d| bits >> d & 1 == 1).fold(0, |all, d| all | ((1 << k) - 1) << (d * k)),
+                };
+                (0..k).for_each(|i| self.bits_at(x, y + dy as i32 * k + i, wide, ink));
             }
             x += (*w as i32 + 1 + (face == Face::Bold) as i32) * k;
         }
@@ -202,7 +237,8 @@ impl Picture {
             for y in 0..self.h {
                 let at = y as usize * self.stride;
                 let (new, old) = (&self.bits[at..at + self.stride], &shown.bits[at..at + self.stride]);
-                if new != old {
+                // By the word: the machine's own comparison goes by the byte.
+                if new.iter().zip(old).any(|(a, b)| a != b) {
                     // Dots that must be painted in this colour, and those that may be.
                     let must = |i: usize| (new[i] ^ old[i]) & (new[i] ^ flip);
                     let may = |i: usize| new[i] ^ flip;

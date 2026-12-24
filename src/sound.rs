@@ -97,8 +97,9 @@ fn fill(codec: &mut Codec, ring: &mut FrameRing, player: &Player, tt: &ticktimer
         }
         let mut samples = [0i16; FIFO_DEPTH];
         player.render(&mut samples);
+        // Only the pointers: wiping its 16 KB each time was a tenth of all the work.
+        ring.reset_ptrs();
         // The same on both sides.
-        ring.clear();
         ring.nq_frame(samples.map(|s| s as u16 as u32 * 0x1_0001)).ok();
         let left = PLACES.saturating_sub(codec.free_frames().map_or(PLACES, |f| f.0));
         let mut feed = player.feed();

@@ -653,6 +653,23 @@ impl Studio {
 
     pub fn playing(&self) -> bool { self.look.playing }
 
+    /// What can move on the page without a key. Two that are the same draw the
+    /// same picture. None: on this page something always moves.
+    pub fn glance(&self) -> Option<impl PartialEq> {
+        let sings = self.song.head.patches[self.track].machine == Machine::Sing;
+        let mouth = match self.page {
+            Page::Stage | Page::Mixer | Page::Check | Page::Tuner | Page::Tapes => return None,
+            Page::Sound if sings => self.meters[self.track],
+            _ => 0,
+        };
+        let l = &self.look;
+        Some((
+            (l.playing, l.song, l.pattern, l.step, l.row, l.time),
+            (self.queued, self.struck, self.lesson, self.tools.at, self.making.is_some()),
+            (mouth, self.silent, self.edits, self.say.len(), self.shown_sound),
+        ))
+    }
+
     // ---- Undo ----
 
     /// Keep what changed since the last time, tell the engine. Turning one thing
